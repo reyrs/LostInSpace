@@ -1,0 +1,118 @@
+// Map definitions. Each map is self-contained.
+// Platforms: { pos, size, color }
+// Common platform palette intentional per map for visual identity.
+
+const basePlatforms = [
+  { pos: [0, 0, 0], size: [12, 1, 12] },
+  { pos: [16, 2, 4], size: [6, 1, 6] },
+  { pos: [-14, 4, -6], size: [5, 1, 5] },
+  { pos: [8, 6, -16], size: [5, 1, 5] },
+  { pos: [-10, 3, 14], size: [6, 1, 6] },
+  { pos: [22, 8, -8], size: [4, 1, 4] },
+  { pos: [10, 1.2, 6], size: [3.2, 1, 3.2] },
+  { pos: [13, 1.6, 0], size: [3.2, 1, 3.2] },
+  { pos: [-7, 1.5, 5], size: [3.2, 1, 3.2] },
+  { pos: [-11, 2.5, 0], size: [3.2, 1, 3.2] },
+  { pos: [4, 1.6, -7], size: [3.2, 1, 3.2] },
+  { pos: [5, 3.2, -11], size: [3.2, 1, 3.2] },
+  { pos: [7, 4.8, -14], size: [3.2, 1, 3.2] },
+  { pos: [-4, 1.8, 9], size: [3.2, 1, 3.2] },
+  { pos: [16, 4.2, -2], size: [3.2, 1, 3.2] },
+  { pos: [19, 6, -5], size: [3.2, 1, 3.2] },
+  { pos: [21, 7.4, -6.5], size: [3.2, 1, 3.2] },
+]
+
+const tint = (color) => basePlatforms.map((p, i) => ({ ...p, color: i === 0 ? color.main : (i < 6 ? color.alt : color.stone) }))
+
+export const MAPS = {
+  crash_site: {
+    id: 'crash_site',
+    name: 'Crash Site',
+    objective: 'Collect 3 spaceship parts',
+    spawn: [0, 3, 4],
+    bgColor: '#02020a',
+    fogNear: 30,
+    fogFar: 90,
+    ambient: 0.35,
+    starCount: 4000,
+    sunColor: '#ffffff',
+    rimColor: '#6688ff',
+    showBrokenShip: true,
+    platforms: tint({ main: '#3a3a52', alt: '#4a3a5a', stone: '#404060' }),
+    parts: [
+      { id: 1, pos: [16, 3.2, 4], color: '#ffcc33', name: 'Engine Core' },
+      { id: 2, pos: [-14, 5.2, -6], color: '#33ccff', name: 'Navigation Crystal' },
+      { id: 3, pos: [-10, 4.2, 14], color: '#66ff99', name: 'Oxygen Tank' },
+    ],
+    enemies: [{ id: 'a1', pos: [-7, 2.5, 5] }],
+    pickups: [{ id: 'p1', pos: [10, 1.7, 6], type: 'ammo' }, { id: 'p2', pos: [13, 2.1, 0], type: 'health' }],
+    oxygenStations: [{ pos: [0, 0.6, -4] }],
+    checkpoints: [{ id: 'c1', pos: [-7, 2.5, 5] }, { id: 'c2', pos: [13, 2.6, 0] }],
+    portal: { pos: [0, 1.0, 5] },
+  },
+  alien_cave: {
+    id: 'alien_cave',
+    name: 'Alien Cave',
+    objective: 'Find the Energy Core',
+    spawn: [0, 3, 4],
+    bgColor: '#0a0612',
+    fogNear: 18,
+    fogFar: 60,
+    ambient: 0.18,
+    starCount: 800,
+    sunColor: '#aa66ff',
+    rimColor: '#22ffaa',
+    showBrokenShip: false,
+    platforms: tint({ main: '#2a1a3a', alt: '#3a1a4a', stone: '#231833' }),
+    crystals: [
+      { pos: [10, 2.8, 6], color: '#cc66ff' },
+      { pos: [-7, 2.5, 5], color: '#66ffcc' },
+      { pos: [13, 3.2, 0], color: '#cc66ff' },
+      { pos: [-11, 4.0, 0], color: '#66ffcc' },
+      { pos: [-4, 3.4, 9], color: '#cc66ff' },
+      { pos: [4, 3.2, -7], color: '#66ffcc' },
+      { pos: [-14, 5.5, -6], color: '#cc66ff' },
+    ],
+    energyCore: { pos: [22, 9.8, -8], color: '#ff66ff' },
+    enemies: [
+      { id: 'b1', pos: [10, 2.5, 6] },
+      { id: 'b2', pos: [5, 4.5, -11] },
+    ],
+    pickups: [{ id: 'cp1', pos: [-4, 2.3, 9], type: 'ammo' }, { id: 'cp2', pos: [4, 2.1, -7], type: 'health' }, { id: 'cp3', pos: [-11, 3.0, 0], type: 'ammo' }],
+    oxygenStations: [{ pos: [0, 0.6, -4] }, { pos: [-10, 4.0, 14] }],
+    checkpoints: [{ id: 'c1', pos: [10, 2.5, 6] }, { id: 'c2', pos: [7, 6.0, -14] }],
+    portal: { pos: [0, 1.0, 5] },
+  },
+  space_ruins: {
+    id: 'space_ruins',
+    name: 'Space Ruins',
+    objective: 'Repair the spaceship and escape',
+    spawn: [0, 3, 4],
+    bgColor: '#050208',
+    fogNear: 25,
+    fogFar: 80,
+    ambient: 0.25,
+    starCount: 5000,
+    sunColor: '#ffaa66',
+    rimColor: '#ff6688',
+    showBrokenShip: true,
+    platforms: tint({ main: '#3a2a2a', alt: '#5a3a3a', stone: '#3a2828' }),
+    parts: [
+      { id: 1, pos: [16, 3.2, 4], color: '#ffcc33', name: 'Plasma Coil' },
+      { id: 2, pos: [-14, 5.2, -6], color: '#33ffcc', name: 'Stabilizer' },
+      { id: 3, pos: [22, 9.2, -8], color: '#ff66cc', name: 'Hyperdrive' },
+    ],
+    enemies: [
+      { id: 'r1', pos: [10, 2.5, 6] },
+      { id: 'r2', pos: [-7, 2.5, 5] },
+      { id: 'r3', pos: [16, 5.2, -2] },
+    ],
+    boss: { id: 'boss', pos: [0, 1.0, -4], hp: 8 },
+    pickups: [{ id: 'rp1', pos: [-4, 2.3, 9], type: 'ammo' }, { id: 'rp2', pos: [13, 2.1, 0], type: 'health' }, { id: 'rp3', pos: [-11, 3.0, 0], type: 'ammo' }, { id: 'rp4', pos: [10, 1.7, 6], type: 'health' }],
+    oxygenStations: [{ pos: [0, 0.6, -4] }, { pos: [-10, 4.0, 14] }],
+    checkpoints: [{ id: 'c1', pos: [13, 2.6, 0] }, { id: 'c2', pos: [-7, 2.5, 5] }],
+    portal: { pos: [0, 1.0, 5] }, // becomes escape ship after repair
+  },
+}
+
+export const MAP_ORDER = ['crash_site', 'alien_cave', 'space_ruins']

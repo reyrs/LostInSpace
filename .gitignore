@@ -1,0 +1,20 @@
+# Next.js production build artifacts
+.next/
+
+# Node.js modules
+node_modules/
+
+# Yarn cache
+.yarn/
+
+# npm debug logs
+npm-debug.log
+
+# Local .env files
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# macOS specific files
+.DS_Store

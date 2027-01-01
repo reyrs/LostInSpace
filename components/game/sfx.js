@@ -54,15 +54,20 @@ export const setSfxVolume = (v) => {
 }
 export const getSfxVolume = () => masterVol
 
-function out(verbAmount = 0) {
-  const dests = [master]
+// Route a finished source gain to master (+ a per-source reverb send).
+// The send taps the SOURCE, never master: tapping master created a new
+// permanent master→reverb edge on every sound, and since the reverb returns
+// into master, each shot raised the feedback-loop gain until it howled,
+// clipped (crackle) and pegged the CPU. Per-source sends die with the
+// source gain (see the onended disconnects below), so nothing accumulates.
+function connectOut(g, verbAmount = 0) {
+  g.connect(master)
   if (verbAmount > 0 && verbIn) {
     const send = ctx.createGain()
     send.gain.value = verbAmount
-    master.connect(send); send.connect(verbIn)
-    dests.push(send)
+    g.connect(send)
+    send.connect(verbIn)
   }
-  return dests
 }
 
 function tone({ f = 440, f1 = null, dur = 0.15, type = 'sine', vol = 0.15, at = 0, verb = 0 }) {
@@ -77,7 +82,8 @@ function tone({ f = 440, f1 = null, dur = 0.15, type = 'sine', vol = 0.15, at = 
   g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.008)
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
   osc.connect(g)
-  out(verb).forEach((d) => g.connect(d))
+  connectOut(g, verb)
+  osc.onended = () => { try { g.disconnect() } catch {} }
   osc.start(t0); osc.stop(t0 + dur + 0.05)
 }
 
@@ -98,7 +104,8 @@ function noise({ dur = 0.2, vol = 0.2, at = 0, filter = 'lowpass', f = 1000, f1 
   g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.006)
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
   src.connect(flt).connect(g)
-  out(verb).forEach((d) => g.connect(d))
+  connectOut(g, verb)
+  src.onended = () => { try { g.disconnect() } catch {} }
   src.start(t0, Math.random() * 1.5); src.stop(t0 + dur + 0.05)
 }
 

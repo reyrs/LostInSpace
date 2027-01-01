@@ -150,6 +150,10 @@ export const sfx = {
     noise({ dur: 0.28, vol: 0.16, filter: 'bandpass', f: 950, f1: 280, q: 1.4 })
     tone({ f: 310, f1: 110, dur: 0.24, vol: 0.12 })
   },
+  uiClick: () => {
+    tone({ f: 1800, dur: 0.04, vol: 0.07 })
+    tone({ f: 2400, dur: 0.03, vol: 0.04, at: 0.02 })
+  },
   dryFire: () => {
     noise({ dur: 0.04, vol: 0.13, filter: 'highpass', f: 2600 })
     tone({ f: 2400, dur: 0.035, type: 'square', vol: 0.05 })

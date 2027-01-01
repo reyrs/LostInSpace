@@ -21,7 +21,7 @@ function dampAngle(cur, target, lambda, dt) {
   return cur + diff * (1 - Math.exp(-lambda * dt))
 }
 
-export default function Player({ playerRef, keys, mobileInput, platformsRef, spawnRef, cameraAngle, combatRef }) {
+export default function Player({ playerRef, keys, mobileInput, platformsRef, spawnRef, cameraAngle, cameraPitch, combatRef, cameraMode = 'tps' }) {
   const groupRef = useRef()
   const torsoRef = useRef()
   const headRef = useRef()
@@ -37,6 +37,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
   const jetRRef = useRef()
   const spotRef = useRef()
   const spotTargetRef = useRef()
+  const backpackRef = useRef()
 
   const velocity = useRef(new THREE.Vector3(0, 0, 0))
   const facing = useRef(Math.PI)
@@ -59,6 +60,19 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
   useEffect(() => {
     if (spotRef.current && spotTargetRef.current) spotRef.current.target = spotTargetRef.current
   }, [])
+
+  // FPS mode: hide helmet/backpack/chest so the eye camera never clips the
+  // body; arms, legs and the rifle stay as a proper FPS viewmodel.
+  useEffect(() => {
+    const fps = cameraMode === 'fps'
+    if (headRef.current) headRef.current.visible = !fps
+    if (backpackRef.current) backpackRef.current.visible = !fps
+    if (armRRef.current) armRRef.current.visible = !fps
+    if (armLRef.current) armLRef.current.visible = !fps
+    if (torsoRef.current) {
+      torsoRef.current.children.forEach((ch) => { if (ch.isMesh) ch.visible = !fps })
+    }
+  }, [cameraMode])
 
   useEffect(() => {
     if (playerRef) {
@@ -210,7 +224,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
 
     // --- facing ---------------------------------------------------------------
     let targetFacing = facing.current
-    if (ads) targetFacing = Math.atan2(camDir.x, camDir.z)
+    if (ads || cameraMode === 'fps') targetFacing = Math.atan2(camDir.x, camDir.z)
     else if (move.lengthSq() > 0) targetFacing = Math.atan2(move.x, move.z)
     facing.current = dampAngle(facing.current, targetFacing, ads ? 18 : 12, dt)
     g.rotation.y = facing.current
@@ -248,22 +262,28 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
     }
     if (flashLightRef.current) flashLightRef.current.intensity = flashT.current * 16
 
-    // torso / limbs
+    // torso / limbs (aim pitch tilts torso, arms and rifle like a TPS rig)
     const recoil = combatRef?.current?.recoil || 0
+    const aimPitchSin = Math.sin(cameraPitch?.current ?? 0.34)
+    const aiming = ads || cameraMode === 'fps'
     if (torsoRef.current) {
       const lean = sliding ? -0.5 : ads ? 0.06 : sprinting ? 0.2 : moving ? 0.09 : 0.02
-      torsoRef.current.rotation.x = THREE.MathUtils.damp(torsoRef.current.rotation.x, lean + recoil * 0.05, 10, dt)
+      const pitchLean = aiming ? aimPitchSin * 0.45 : 0
+      torsoRef.current.rotation.x = THREE.MathUtils.damp(torsoRef.current.rotation.x, lean + pitchLean + recoil * 0.05, 10, dt)
       torsoRef.current.position.y = 1.02 + clerk - (sliding ? 0.28 : 0) - landT.current * 0.08
     }
-    if (headRef.current) headRef.current.rotation.x = ads ? -0.06 : 0.04
+    if (headRef.current) headRef.current.rotation.x = ads ? -0.06 + aimPitchSin * 0.3 : 0.04
     if (legLRef.current) legLRef.current.rotation.x = sliding ? 0.9 : swing * 0.75
     if (legRRef.current) legRRef.current.rotation.x = sliding ? -0.25 : -swing * 0.75
-    if (armRRef.current) armRRef.current.rotation.x = ads ? -1.42 : -1.08
-    if (armLRef.current) armLRef.current.rotation.x = ads ? -1.3 : -0.78 - swing * 0.1
+    if (armRRef.current) armRRef.current.rotation.x = (ads ? -1.42 : -1.08) + aimPitchSin * (aiming ? 0.55 : 0.12)
+    if (armLRef.current) armLRef.current.rotation.x = (ads ? -1.3 : -0.78 - swing * 0.1) + aimPitchSin * (aiming ? 0.5 : 0.1)
     if (rifleRef.current) {
-      rifleRef.current.position.z = 0.35 - recoil * 0.07
-      rifleRef.current.position.y = 0.46 + recoil * 0.02
-      rifleRef.current.rotation.x = -recoil * 0.09
+      const fps = cameraMode === 'fps'
+      const targetX = fps ? (ads ? -0.17 : -0.3) : -0.34
+      rifleRef.current.position.x = THREE.MathUtils.damp(rifleRef.current.position.x, targetX, 14, dt)
+      rifleRef.current.position.z = (fps ? 1.35 : 0.35) - recoil * 0.07
+      rifleRef.current.position.y = (fps ? (ads ? 0.3 : 0.18) : 0.46) + recoil * 0.02
+      rifleRef.current.rotation.x = aimPitchSin * (fps ? 0.45 : aiming ? 0.85 : 0.35) - recoil * 0.09
     }
 
     // --- expose to parent / combat HUD ---------------------------------------
@@ -293,7 +313,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
   return (
     <group ref={groupRef} position={[0, 3, 0]}>
       {/* Legs (hip pivots) */}
-      <group ref={legLRef} position={[-0.19, 0.98, 0]}>
+      <group ref={legLRef} position={[0.19, 0.98, 0]}>
         <mesh position={[0, -0.26, 0]} castShadow>
           <cylinderGeometry args={[0.13, 0.11, 0.52, 10]} />
           <meshStandardMaterial {...suit} color="#8b8d84" roughness={0.8} />
@@ -311,7 +331,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
           <meshStandardMaterial color="#3a3c3a" metalness={0.3} roughness={0.7} />
         </mesh>
       </group>
-      <group ref={legRRef} position={[0.19, 0.98, 0]}>
+      <group ref={legRRef} position={[-0.19, 0.98, 0]}>
         <mesh position={[0, -0.26, 0]} castShadow>
           <cylinderGeometry args={[0.13, 0.11, 0.52, 10]} />
           <meshStandardMaterial {...suit} color="#8b8d84" roughness={0.8} />
@@ -354,13 +374,13 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
           <boxGeometry args={[0.52, 0.07, 0.02]} />
           <meshStandardMaterial color="#a8562a" metalness={0.3} roughness={0.5} />
         </mesh>
-        <mesh position={[0.17, 0.3, 0.3]}>
+        <mesh position={[-0.17, 0.3, 0.3]}>
           <boxGeometry args={[0.12, 0.05, 0.02]} />
           <meshStandardMaterial color="#dcefe4" emissive="#bfe6d2" emissiveIntensity={2.2} />
         </mesh>
 
         {/* Backpack with twin tanks + jet nozzles */}
-        <group position={[0, 0.42, -0.3]}>
+        <group ref={backpackRef} position={[0, 0.42, -0.3]}>
           <RoundedBox args={[0.58, 0.8, 0.27]} radius={0.07} smoothness={2} castShadow>
             <meshStandardMaterial {...suit} color="#83867c" roughness={0.6} metalness={0.35} />
           </RoundedBox>
@@ -417,14 +437,14 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
             <torusGeometry args={[0.24, 0.05, 8, 20]} />
             <meshStandardMaterial color="#4a4d4a" metalness={0.8} roughness={0.35} />
           </mesh>
-          <mesh position={[0.33, 0.14, 0.1]}>
+          <mesh position={[-0.33, 0.14, 0.1]}>
             <boxGeometry args={[0.06, 0.08, 0.12]} />
             <meshStandardMaterial color="#e8f2e8" emissive="#dfeee2" emissiveIntensity={2.4} />
           </mesh>
         </group>
 
         {/* Arms (shoulder pivots) */}
-        <group ref={armRRef} position={[0.43, 0.66, 0.02]}>
+        <group ref={armRRef} position={[-0.43, 0.66, 0.02]}>
           <mesh position={[0.03, -0.14, 0]} castShadow>
             <RoundedBox args={[0.22, 0.2, 0.26]} radius={0.06} smoothness={2}>
               <meshStandardMaterial color="#4b4f52" metalness={0.65} roughness={0.42} />
@@ -439,7 +459,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
             <meshStandardMaterial color="#3d4042" metalness={0.4} roughness={0.6} />
           </mesh>
         </group>
-        <group ref={armLRef} position={[-0.43, 0.66, 0.02]}>
+        <group ref={armLRef} position={[0.43, 0.66, 0.02]}>
           <mesh position={[-0.03, -0.14, 0]} castShadow>
             <RoundedBox args={[0.22, 0.2, 0.26]} radius={0.06} smoothness={2}>
               <meshStandardMaterial color="#4b4f52" metalness={0.65} roughness={0.42} />
@@ -456,7 +476,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
         </group>
 
         {/* Rifle */}
-        <group ref={rifleRef} position={[0.34, 0.5, 0.35]}>
+        <group ref={rifleRef} position={[-0.34, 0.5, 0.35]}>
           <mesh castShadow>
             <RoundedBox args={[0.13, 0.2, 0.85]} radius={0.03} smoothness={2}>
               <meshStandardMaterial color="#2f3336" metalness={0.85} roughness={0.34} map={suitMap || undefined} />

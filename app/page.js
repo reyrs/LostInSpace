@@ -79,6 +79,7 @@ export default function Page() {
   const [volume, setVolumeState] = useState(0.7)
   const [mouseSens, setMouseSens] = useState(0.005)
   const [quality, setQuality] = useState('auto')
+  const [cameraMode, setCameraMode] = useState('tps')
   const [reduceShake, setReduceShake] = useState(false)
   const [score, setScore] = useState(0)
   const [lastScore, setLastScore] = useState(0)
@@ -90,6 +91,7 @@ export default function Page() {
   const keys = useRef({ w: false, a: false, s: false, d: false, space: false, shift: false, dash: false })
   const playerRef = useRef(null)
   const cameraAngle = useRef(Math.PI)
+  const cameraPitch = useRef(0.34)
   const mobileInput = useRef({ x: 0, y: 0, jump: false, jet: false, dash: false })
   const platformsRef = useRef([])
   const spawnRef = useRef([0, 3, 4])
@@ -155,6 +157,11 @@ export default function Page() {
     }
   }, [settingsOpen, screen])
 
+  const toggleCameraMode = () => {
+    setCameraMode((m) => (m === 'fps' ? 'tps' : 'fps'))
+    sfx.uiClick()
+  }
+
   const startReload = () => {
     if (reloadingRef.current || magRef.current >= MAG_SIZE || reserveRef.current <= 0) return
     reloadingRef.current = true
@@ -191,9 +198,10 @@ export default function Page() {
     else tmpMuzzle.current.set(p.x, p.y + 1.35, p.z)
 
     const a = cameraAngle.current
-    const aimDir = new THREE.Vector3(Math.sin(a), 0, Math.cos(a))
-    tmpAim.current.copy(p).addScaledVector(aimDir, 34)
-    tmpAim.current.y = p.y + 1.5
+    const pitchA = cameraPitch.current
+    const cosP = Math.cos(pitchA)
+    const aimDir = new THREE.Vector3(Math.sin(a) * cosP, -Math.sin(pitchA), Math.cos(a) * cosP)
+    tmpAim.current.copy(tmpMuzzle.current).addScaledVector(aimDir, 36)
 
     // Aim assist: snap to a registered enemy inside a forward cone
     const ads = !!combat.ads
@@ -209,7 +217,7 @@ export default function Page() {
       const len = toE.length()
       if (len < 0.6 || len > 28 || len < 0.001) continue
       toE.divideScalar(len)
-      const dot = aimDir.x * toE.x + aimDir.z * toE.z
+      const dot = aimDir.dot(toE)
       if (dot > bestDot) { bestDot = dot; bestTarget = ep }
     }
     if (bestTarget) tmpAim.current.set(bestTarget.x, bestTarget.y + 0.25, bestTarget.z)
@@ -217,9 +225,11 @@ export default function Page() {
     // Spread: tight when ADS, wide when hip-firing / moving / jetting
     const spread = ads ? 0.006 : combat.jetting ? 0.055 : combat.moving ? 0.038 : 0.02
     const right = new THREE.Vector3().crossVectors(aimDir, new THREE.Vector3(0, 1, 0))
-    tmpAim.current.addScaledVector(right, (Math.random() - 0.5) * 2 * spread * 30)
-    tmpAim.current.y += (Math.random() - 0.5) * 2 * spread * 30
-    tmpAim.current.y += combat.recoil * 0.22
+    if (right.lengthSq() > 0.001) right.normalize()
+    const up2 = new THREE.Vector3().crossVectors(right, aimDir).normalize()
+    tmpAim.current.addScaledVector(right, (Math.random() - 0.5) * 2 * spread * 36)
+    tmpAim.current.addScaledVector(up2, (Math.random() - 0.5) * 2 * spread * 36)
+    tmpAim.current.y += combat.recoil * 0.25
 
     const dir = tmpAim.current.clone().sub(tmpMuzzle.current).normalize()
     slot.alive = true
@@ -262,6 +272,7 @@ export default function Page() {
       if (k === 'shift') keys.current.shift = true
       if (k === 'c' || k === 'control') keys.current.dash = true
       if (k === 'r') startReload()
+      if (k === 'v') toggleCameraMode()
       if (k === 'q') cameraAngle.current += 0.08
       if (k === 'e') cameraAngle.current -= 0.08
       if (k === 'f' || k === 'enter') { triggerHeldRef.current = true; fireBullet() }
@@ -286,21 +297,23 @@ export default function Page() {
 
   // Mouse: LMB fire (hold), RMB aim, drag rotates camera
   useEffect(() => {
-    let isDown = false, lastX = 0, dragged = false
+    let isDown = false, lastX = 0, lastY = 0, dragged = false
     const md = (e) => {
       if (settingsOpen || screen !== 'playing' || e.target?.tagName !== 'CANVAS') return
-      if (e.button === 0) { isDown = true; lastX = e.clientX; dragged = false; triggerHeldRef.current = true; fireBullet() }
-      if (e.button === 2) combatRef.current.ads = true
+      if (e.button === 0) { isDown = true; lastX = e.clientX; lastY = e.clientY; dragged = false; triggerHeldRef.current = true; fireBullet() }
+      if (e.button === 2) { isDown = true; lastX = e.clientX; lastY = e.clientY; combatRef.current.ads = true }
     }
     const mu = (e) => {
       if (e.button === 0) { isDown = false; triggerHeldRef.current = false }
-      if (e.button === 2) combatRef.current.ads = false
+      if (e.button === 2) { isDown = false; combatRef.current.ads = false }
     }
     const mm = (e) => {
       if (!isDown || settingsOpen) return
       const dx = e.clientX - lastX; lastX = e.clientX
-      if (Math.abs(dx) > 2) { dragged = true; triggerHeldRef.current = false }
+      const dy = e.clientY - lastY; lastY = e.clientY
+      if (Math.abs(dx) > 2 || Math.abs(dy) > 2) { dragged = true; triggerHeldRef.current = false }
       cameraAngle.current -= dx * mouseSens
+      cameraPitch.current = Math.max(-0.4, Math.min(1.3, cameraPitch.current + dy * mouseSens * 0.9))
     }
     const cm = (e) => { if (screen === 'playing') e.preventDefault() }
     window.addEventListener('mousedown', md)
@@ -582,8 +595,8 @@ export default function Page() {
             <Bullets bulletsRef={bulletsRef} />
             <EnemyBullets projectilesRef={enemyProjectilesRef} playerRef={playerRef} onHitPlayer={(d) => hurtPlayer(d)} />
 
-            <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} combatRef={combatRef} />
-            <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} shakeRef={shakeRef} combatRef={combatRef} cinematic={screen !== 'playing'} reduceShake={reduceShake} />
+            <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} cameraMode={cameraMode} />
+            <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} shakeRef={shakeRef} combatRef={combatRef} cinematic={screen !== 'playing'} reduceShake={reduceShake} mode={cameraMode} />
             <CompassUpdater playerRef={playerRef} cameraAngle={cameraAngle} mapState={mapState} mapId={currentMapId} />
             {bursts.map((b) => (<ParticleBurst key={b.id} position={b.position} color={b.color} kind={b.kind} />))}
           </Suspense>
@@ -677,7 +690,7 @@ export default function Page() {
             </div>
             {!isMobile && (
               <div className="bg-black/45 backdrop-blur-md px-3 py-1.5 text-[10px] text-stone-400 hud-panel">
-                <span className="text-stone-100">WASD</span> move · <span className="text-stone-100">Shift</span> sprint · <span className="text-stone-100">C</span> slide · <span className="text-stone-100">Space</span> jump / hold jet · <span className="text-stone-100">RMB</span> aim · <span className="text-stone-100">R</span> reload
+                <span className="text-stone-100">WASD</span> move · <span className="text-stone-100">Shift</span> sprint · <span className="text-stone-100">C</span> slide · <span className="text-stone-100">Space</span> jump / hold jet · <span className="text-stone-100">RMB</span> aim · <span className="text-stone-100">R</span> reload · <span className="text-stone-100">V</span> camera
               </div>
             )}
           </div>
@@ -690,7 +703,7 @@ export default function Page() {
                 <span className="text-stone-400 tabular-nums text-sm">/ {reserve}</span>
               </div>
               <div className="text-[10px] uppercase tracking-[0.2em] text-stone-400 mt-1">
-                {reloading ? <span className="text-amber-400 animate-pulse">Reloading</span> : mag === 0 ? <span className="text-red-400">{isMobile ? 'Tap FIRE to reload' : 'Press R — Reload'}</span> : 'Pulse Rifle'}
+                {reloading ? <span className="text-amber-400 animate-pulse">Reloading</span> : mag === 0 ? <span className="text-red-400">{isMobile ? 'Tap FIRE to reload' : 'Press R — Reload'}</span> : `Pulse Rifle · ${cameraMode.toUpperCase()}${isMobile ? '' : ' · V'}`}
               </div>
             </div>
           </div>
@@ -705,8 +718,10 @@ export default function Page() {
             <MobileControls
               mobileInput={mobileInput}
               cameraAngle={cameraAngle}
+              cameraPitch={cameraPitch}
               onFireHold={(held) => { triggerHeldRef.current = held; if (held) fireBullet() }}
               onAds={(ads) => { combatRef.current.ads = ads }}
+              onMode={() => toggleCameraMode()}
             />
           )}
 
@@ -731,6 +746,14 @@ export default function Page() {
               <div>
                 <div className="flex items-center justify-between text-sm mb-2"><span className="flex items-center gap-2 text-stone-300"><Mouse className="w-4 h-4" /> Mouse Sensitivity</span><span className="tabular-nums text-stone-500">{(mouseSens * 1000).toFixed(1)}</span></div>
                 <input type="range" min="2" max="15" step="0.5" value={mouseSens * 1000} onChange={(e) => setMouseSens(Number(e.target.value) / 1000)} className="w-full accent-amber-500" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2 text-sm mb-2 text-stone-300"><Crosshair className="w-4 h-4" /> Camera Mode <span className="ml-auto text-xs text-stone-500">{cameraMode === 'fps' ? 'First person' : 'Third person'}</span></div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[['tps', 'TPS · Over-shoulder'], ['fps', 'FPS · First person']].map(([v, label]) => (
+                    <button key={v} onClick={() => { setCameraMode(v); sfx.uiClick() }} className={`py-2 text-xs font-semibold uppercase tracking-wider border ${cameraMode === v ? 'bg-amber-500 text-black border-amber-500' : 'bg-white/5 text-stone-300 border-white/15 hover:bg-white/10'}`}>{label}</button>
+                  ))}
+                </div>
               </div>
               <div>
                 <div className="flex items-center gap-2 text-sm mb-2 text-stone-300"><Gauge className="w-4 h-4" /> Graphics Quality</div>
@@ -863,19 +886,26 @@ function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
   return null
 }
 
-function MobileControls({ mobileInput, cameraAngle, onFireHold, onAds }) {
+function MobileControls({ mobileInput, cameraAngle, cameraPitch, onFireHold, onAds, onMode }) {
   const stickRef = useRef(null)
   const knobRef = useRef(null)
   const activeId = useRef(null)
   const camActiveId = useRef(null)
   const camLastX = useRef(0)
+  const camLastY = useRef(0)
   const [adsOn, setAdsOn] = useState(false)
+  const [modeLabel, setModeLabel] = useState('TPS')
 
   const handleStart = (e) => { const t = e.changedTouches[0]; activeId.current = t.identifier; updateStick(t.clientX, t.clientY) }
   const handleMove = (e) => {
     for (const t of e.changedTouches) {
       if (t.identifier === activeId.current) updateStick(t.clientX, t.clientY)
-      if (t.identifier === camActiveId.current) { const dx = t.clientX - camLastX.current; camLastX.current = t.clientX; cameraAngle.current -= dx * 0.008 }
+      if (t.identifier === camActiveId.current) {
+        const dx = t.clientX - camLastX.current; camLastX.current = t.clientX
+        const dy = t.clientY - camLastY.current; camLastY.current = t.clientY
+        cameraAngle.current -= dx * 0.008
+        if (cameraPitch) cameraPitch.current = Math.max(-0.4, Math.min(1.3, cameraPitch.current + dy * 0.007))
+      }
     }
   }
   const handleEnd = (e) => {
@@ -895,7 +925,7 @@ function MobileControls({ mobileInput, cameraAngle, onFireHold, onAds }) {
     if (knobRef.current) knobRef.current.style.transform = `translate(${dx}px,${dy}px)`
     mobileInput.current.x = dx / max; mobileInput.current.y = dy / max
   }
-  const camTouchStart = (e) => { const t = e.changedTouches[0]; camActiveId.current = t.identifier; camLastX.current = t.clientX }
+  const camTouchStart = (e) => { const t = e.changedTouches[0]; camActiveId.current = t.identifier; camLastX.current = t.clientX; camLastY.current = t.clientY }
   const btn = "w-14 h-14 hud-chip bg-black/50 border border-white/25 backdrop-blur-md text-white font-bold text-[10px] uppercase tracking-wider active:bg-amber-500/60 touch-none flex items-center justify-center"
 
   return (
@@ -905,6 +935,7 @@ function MobileControls({ mobileInput, cameraAngle, onFireHold, onAds }) {
         <div ref={knobRef} className="w-12 h-12 rounded-full bg-white/30 border border-white/40" />
       </div>
       <div className="absolute bottom-40 right-4 flex flex-col items-end gap-2.5">
+        <button onTouchStart={(e) => { e.preventDefault(); onMode(); setModeLabel((m) => (m === 'FPS' ? 'TPS' : 'FPS')) }} className={btn}>{modeLabel}</button>
         <button onTouchStart={(e) => { e.preventDefault(); const v = !adsOn; setAdsOn(v); onAds(v) }} className={`${btn} ${adsOn ? 'bg-amber-500/70 border-amber-300' : ''}`}>Aim</button>
         <button onTouchStart={(e) => { e.preventDefault(); onFireHold(true) }} onTouchEnd={() => onFireHold(false)} onTouchCancel={() => onFireHold(false)} className={`${btn} w-16 h-16 border-red-300/60 active:bg-red-500/60`}>Fire</button>
         <div className="flex gap-2.5">

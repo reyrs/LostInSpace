@@ -1,50 +1,227 @@
-// Lightweight Web Audio synthesis with global volume
+// Layered procedural SFX through a master compressor + generated
+// convolution reverb. Every sound is built from noise, sub thumps and
+// metallic partials stacked together — no single-oscillator beeps.
+
 let ctx = null
-let masterVol = 1
-const getCtx = () => {
+let master = null
+let verbIn = null
+let comp = null
+let noiseBuf = null
+let masterVol = 0.7
+let jetNodes = null
+
+function ensure() {
   if (typeof window === 'undefined') return null
   if (!ctx) {
-    try { ctx = new (window.AudioContext || window.webkitAudioContext)() } catch { return null }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext
+      ctx = new AC()
+      master = ctx.createGain()
+      master.gain.value = masterVol
+      comp = ctx.createDynamicsCompressor()
+      comp.threshold.value = -18
+      comp.knee.value = 18
+      comp.ratio.value = 8
+      comp.attack.value = 0.003
+      comp.release.value = 0.22
+      master.connect(comp).connect(ctx.destination)
+      // Generated impulse-response reverb (1.6s decaying noise)
+      const len = Math.floor(ctx.sampleRate * 1.6)
+      const imp = ctx.createBuffer(2, len, ctx.sampleRate)
+      for (let ch = 0; ch < 2; ch++) {
+        const d = imp.getChannelData(ch)
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6)
+      }
+      const verb = ctx.createConvolver()
+      verb.buffer = imp
+      verbIn = ctx.createGain()
+      verbIn.gain.value = 0.5
+      verbIn.connect(verb).connect(master)
+      // shared noise buffer
+      const nlen = ctx.sampleRate * 2
+      noiseBuf = ctx.createBuffer(1, nlen, ctx.sampleRate)
+      const nd = noiseBuf.getChannelData(0)
+      for (let i = 0; i < nlen; i++) nd[i] = Math.random() * 2 - 1
+    } catch { return null }
   }
   if (ctx.state === 'suspended') ctx.resume()
   return ctx
 }
 
-export const setSfxVolume = (v) => { masterVol = Math.max(0, Math.min(1, v)) }
+export const setSfxVolume = (v) => {
+  masterVol = Math.max(0, Math.min(1, v))
+  if (master && ctx) master.gain.setTargetAtTime(masterVol, ctx.currentTime, 0.03)
+}
 export const getSfxVolume = () => masterVol
 
-const tone = (freq, dur, type = 'sine', vol = 0.15, slide = 0) => {
-  const c = getCtx()
-  if (!c || masterVol <= 0) return
-  const osc = c.createOscillator()
-  const gain = c.createGain()
+function out(verbAmount = 0) {
+  const dests = [master]
+  if (verbAmount > 0 && verbIn) {
+    const send = ctx.createGain()
+    send.gain.value = verbAmount
+    master.connect(send); send.connect(verbIn)
+    dests.push(send)
+  }
+  return dests
+}
+
+function tone({ f = 440, f1 = null, dur = 0.15, type = 'sine', vol = 0.15, at = 0, verb = 0 }) {
+  if (!ensure()) return
+  const t0 = ctx.currentTime + at
+  const osc = ctx.createOscillator()
+  const g = ctx.createGain()
   osc.type = type
-  osc.frequency.setValueAtTime(freq, c.currentTime)
-  if (slide) osc.frequency.exponentialRampToValueAtTime(Math.max(20, freq + slide), c.currentTime + dur)
-  const v = vol * masterVol
-  gain.gain.setValueAtTime(0.0001, c.currentTime)
-  gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, v), c.currentTime + 0.01)
-  gain.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + dur)
-  osc.connect(gain).connect(c.destination)
-  osc.start()
-  osc.stop(c.currentTime + dur + 0.02)
+  osc.frequency.setValueAtTime(Math.max(20, f), t0)
+  if (f1) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur)
+  g.gain.setValueAtTime(0.0001, t0)
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.008)
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+  osc.connect(g)
+  out(verb).forEach((d) => g.connect(d))
+  osc.start(t0); osc.stop(t0 + dur + 0.05)
+}
+
+function noise({ dur = 0.2, vol = 0.2, at = 0, filter = 'lowpass', f = 1000, f1 = null, q = 0.8, verb = 0, rate = 1 }) {
+  if (!ensure()) return
+  const t0 = ctx.currentTime + at
+  const src = ctx.createBufferSource()
+  src.buffer = noiseBuf
+  src.loop = true
+  src.playbackRate.value = rate
+  const flt = ctx.createBiquadFilter()
+  flt.type = filter
+  flt.Q.value = q
+  flt.frequency.setValueAtTime(Math.max(30, f), t0)
+  if (f1) flt.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t0 + dur)
+  const g = ctx.createGain()
+  g.gain.setValueAtTime(0.0001, t0)
+  g.gain.exponentialRampToValueAtTime(Math.max(0.0001, vol), t0 + 0.006)
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+  src.connect(flt).connect(g)
+  out(verb).forEach((d) => g.connect(d))
+  src.start(t0, Math.random() * 1.5); src.stop(t0 + dur + 0.05)
+}
+
+function explosionSound(big) {
+  const dur = big ? 1.15 : 0.55
+  noise({ dur, vol: big ? 0.85 : 0.5, filter: 'lowpass', f: 2600, f1: 70, verb: 0.55 })
+  tone({ f: big ? 95 : 120, f1: 30, dur, vol: big ? 0.8 : 0.45, verb: 0.3 })
+  noise({ dur: dur * 0.35, vol: 0.25, filter: 'bandpass', f: 900, f1: 200, q: 1.2 })
+  for (let i = 0; i < (big ? 6 : 3); i++) {
+    noise({ dur: 0.05, vol: 0.1, at: 0.1 + Math.random() * dur * 0.6, filter: 'highpass', f: 3000, rate: 1 + Math.random() })
+  }
 }
 
 export const sfx = {
-  jump: () => tone(420, 0.18, 'square', 0.08, 180),
+  jump: () => {
+    tone({ f: 300, f1: 540, dur: 0.16, vol: 0.07 })
+    noise({ dur: 0.12, vol: 0.05, filter: 'bandpass', f: 700, f1: 1400 })
+  },
+  land: () => {
+    noise({ dur: 0.16, vol: 0.22, filter: 'lowpass', f: 420, f1: 120 })
+    tone({ f: 98, f1: 52, dur: 0.16, vol: 0.16 })
+  },
+  step: () => noise({ dur: 0.07, vol: 0.06, filter: 'lowpass', f: 620, f1: 220, rate: 0.8 + Math.random() * 0.45 }),
   collect: () => {
-    tone(660, 0.12, 'triangle', 0.12)
-    setTimeout(() => tone(880, 0.14, 'triangle', 0.12), 70)
-    setTimeout(() => tone(1320, 0.18, 'triangle', 0.12), 140)
+    ;[660, 990, 1320].forEach((f, i) => tone({ f, dur: 0.22, type: 'triangle', vol: 0.11, at: i * 0.06, verb: 0.25 }))
+    noise({ dur: 0.18, vol: 0.035, filter: 'highpass', f: 6000, at: 0.05 })
+  },
+  pickup: () => {
+    noise({ dur: 0.04, vol: 0.14, filter: 'highpass', f: 2400 })
+    tone({ f: 920, f1: 640, dur: 0.1, type: 'triangle', vol: 0.1, at: 0.02 })
+    tone({ f: 1760, dur: 0.06, vol: 0.05, at: 0.02 })
+  },
+  checkpoint: () => {
+    tone({ f: 880, dur: 0.3, type: 'sine', vol: 0.1, verb: 0.3 })
+    tone({ f: 1320, dur: 0.4, type: 'sine', vol: 0.09, at: 0.12, verb: 0.3 })
+  },
+  shoot: () => {
+    const p = 0.95 + Math.random() * 0.1
+    noise({ dur: 0.14, vol: 0.5, filter: 'highpass', f: 1300 * p, f1: 320, verb: 0.35 })
+    noise({ dur: 0.045, vol: 0.3, filter: 'bandpass', f: 3200 * p, q: 0.7 })
+    tone({ f: 165 * p, f1: 46, dur: 0.12, vol: 0.5, verb: 0.2 })
+    tone({ f: 920 * p, f1: 300, dur: 0.035, type: 'sawtooth', vol: 0.1 })
+  },
+  enemyShoot: () => {
+    tone({ f: 230, f1: 130, dur: 0.22, type: 'sawtooth', vol: 0.1, verb: 0.2 })
+    noise({ dur: 0.18, vol: 0.07, filter: 'lowpass', f: 1900, f1: 500 })
+  },
+  spitShoot: () => {
+    noise({ dur: 0.28, vol: 0.16, filter: 'bandpass', f: 950, f1: 280, q: 1.4 })
+    tone({ f: 310, f1: 110, dur: 0.24, vol: 0.12 })
+  },
+  dryFire: () => {
+    noise({ dur: 0.04, vol: 0.13, filter: 'highpass', f: 2600 })
+    tone({ f: 2400, dur: 0.035, type: 'square', vol: 0.05 })
+  },
+  reload: () => {
+    noise({ dur: 0.04, vol: 0.16, filter: 'highpass', f: 2200, at: 0 })
+    tone({ f: 1600, dur: 0.03, type: 'square', vol: 0.06, at: 0.01 })
+    noise({ dur: 0.07, vol: 0.13, filter: 'bandpass', f: 1100, at: 0.38, q: 2 })
+    noise({ dur: 0.04, vol: 0.18, filter: 'highpass', f: 2600, at: 0.82 })
+    tone({ f: 2100, dur: 0.04, type: 'square', vol: 0.07, at: 0.84 })
+    noise({ dur: 0.05, vol: 0.16, filter: 'highpass', f: 2000, at: 1.08 })
+    tone({ f: 1300, f1: 900, dur: 0.06, vol: 0.08, at: 1.1 })
+  },
+  hitmarker: () => {
+    tone({ f: 2450, dur: 0.03, vol: 0.1 })
+    noise({ dur: 0.025, vol: 0.07, filter: 'highpass', f: 4000 })
+  },
+  headshot: () => {
+    tone({ f: 2450, dur: 0.03, vol: 0.11 })
+    tone({ f: 3150, dur: 0.16, vol: 0.12, at: 0.015, verb: 0.2 })
+  },
+  killConfirm: () => {
+    tone({ f: 1560, dur: 0.1, vol: 0.12 })
+    tone({ f: 2090, dur: 0.16, vol: 0.12, at: 0.07, verb: 0.2 })
+  },
+  clang: () => {
+    ;[1240, 1875, 2630].forEach((f, i) => tone({ f, dur: 0.22 - i * 0.04, vol: 0.09 - i * 0.02, verb: 0.25 }))
+    noise({ dur: 0.05, vol: 0.1, filter: 'highpass', f: 3500 })
+  },
+  explosion: (big = false) => explosionSound(big),
+  slam: () => explosionSound(false),
+  charge: () => {
+    tone({ f: 58, f1: 230, dur: 0.7, type: 'sawtooth', vol: 0.16, verb: 0.25 })
+    noise({ dur: 0.65, vol: 0.05, filter: 'highpass', f: 800, f1: 5000 })
+  },
+  dash: () => noise({ dur: 0.22, vol: 0.16, filter: 'bandpass', f: 420, f1: 2500, q: 1.1 }),
+  jetpack: (on) => {
+    if (!ensure()) return
+    if (!jetNodes) {
+      const src = ctx.createBufferSource()
+      src.buffer = noiseBuf; src.loop = true
+      const flt = ctx.createBiquadFilter()
+      flt.type = 'bandpass'; flt.frequency.value = 720; flt.Q.value = 0.7
+      const g = ctx.createGain(); g.gain.value = 0
+      src.connect(flt).connect(g).connect(master)
+      src.start()
+      jetNodes = { src, flt, g }
+    }
+    const t = ctx.currentTime
+    jetNodes.g.gain.setTargetAtTime(on ? 0.055 * Math.max(masterVol, 0.001) * 4 * 0.25 + 0.04 : 0, t, on ? 0.06 : 0.12)
+    jetNodes.flt.frequency.setTargetAtTime(on ? 950 : 600, t, 0.1)
+  },
+  hurt: () => {
+    noise({ dur: 0.18, vol: 0.2, filter: 'lowpass', f: 900, f1: 240 })
+    tone({ f: 150, f1: 68, dur: 0.2, type: 'sawtooth', vol: 0.16 })
+    tone({ f: 115, f1: 48, dur: 0.22, vol: 0.22 })
+  },
+  bossRoar: () => {
+    tone({ f: 92, f1: 44, dur: 1.15, type: 'sawtooth', vol: 0.28, verb: 0.5 })
+    tone({ f: 138, f1: 66, dur: 1.0, type: 'sawtooth', vol: 0.18, verb: 0.4 })
+    tone({ f: 56, f1: 30, dur: 1.2, vol: 0.3 })
+    noise({ dur: 1.05, vol: 0.3, filter: 'lowpass', f: 520, f1: 140, verb: 0.5 })
   },
   win: () => {
-    const notes = [523, 659, 784, 1047]
-    notes.forEach((n, i) => setTimeout(() => tone(n, 0.25, 'triangle', 0.15), i * 120))
-    setTimeout(() => tone(1568, 0.6, 'sine', 0.18), 480)
+    ;[523, 659, 784, 1047, 1319].forEach((f, i) => tone({ f, dur: 0.5, type: 'triangle', vol: 0.12, at: i * 0.11, verb: 0.35 }))
+    noise({ dur: 0.7, vol: 0.03, filter: 'highpass', f: 6500, at: 0.3 })
   },
-  start: () => tone(880, 0.18, 'triangle', 0.1, 220),
-  land: () => tone(120, 0.08, 'sine', 0.06),
-  hurt: () => tone(180, 0.22, 'sawtooth', 0.16, -90),
-  pickup: () => { tone(900, 0.1, 'sine', 0.12); setTimeout(() => tone(1400, 0.12, 'sine', 0.12), 50) },
-  bossRoar: () => { tone(120, 0.5, 'sawtooth', 0.18, -40); setTimeout(() => tone(80, 0.6, 'square', 0.14, -30), 200) },
+  start: () => {
+    tone({ f: 220, f1: 440, dur: 0.28, vol: 0.1, verb: 0.2 })
+    tone({ f: 1320, dur: 0.12, vol: 0.07, at: 0.3, verb: 0.2 })
+  },
 }
+
+// Backwards-compatible aliases used by older components
+sfx.landSurf = sfx.land

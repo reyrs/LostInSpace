@@ -1,7 +1,8 @@
 'use client'
-import { useEffect, useRef, useState, Suspense } from 'react'
-import { Canvas, useFrame, useThree } from '@react-three/fiber'
-import { Stars } from '@react-three/drei'
+import { Component, useEffect, useRef, useState, Suspense } from 'react'
+import { Canvas, useFrame } from '@react-three/fiber'
+import { Stars, Environment as SceneEnvironment, Lightformer } from '@react-three/drei'
+import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing'
 import * as THREE from 'three'
 import Player from '@/components/game/Player'
 import Platform from '@/components/game/Platform'
@@ -9,9 +10,10 @@ import Part from '@/components/game/Part'
 import BrokenShip from '@/components/game/BrokenShip'
 import RepairedShip from '@/components/game/RepairedShip'
 import FollowCamera from '@/components/game/FollowCamera'
+import GameEnvironment from '@/components/game/Environment'
 import ParticleBurst from '@/components/game/ParticleBurst'
 import Enemy from '@/components/game/Enemy'
-import Bullets from '@/components/game/Bullets'
+import Bullets, { EnemyBullets } from '@/components/game/Bullets'
 import OxygenStation from '@/components/game/OxygenStation'
 import Portal from '@/components/game/Portal'
 import Checkpoint from '@/components/game/Checkpoint'
@@ -20,42 +22,102 @@ import EnergyCore from '@/components/game/EnergyCore'
 import Pickup from '@/components/game/Pickup'
 import Boss from '@/components/game/Boss'
 import { MAPS, MAP_ORDER } from '@/components/game/maps'
-import { sfx, setSfxVolume, getSfxVolume } from '@/components/game/sfx'
-import { Rocket, Move, ArrowUp, Navigation, Heart, Wind, Zap, Target, RotateCcw, Settings, X, Volume2, Mouse } from 'lucide-react'
+import { sfx, setSfxVolume } from '@/components/game/sfx'
+import {
+  Rocket, Navigation, Wind, Zap, RotateCcw, Settings, X, Volume2, Mouse,
+  Move, ArrowUp, Crosshair, Skull, Gauge, Lock,
+} from 'lucide-react'
 
 const MAX_OXYGEN = 100
-const OXYGEN_DRAIN = 1.6 // per second
+const OXYGEN_DRAIN = 1.05
 const HURT_DRAIN = 18
+const MAG_SIZE = 30
+const FIRE_INTERVAL = 115 // ms between automatic shots
+const RELOAD_MS = 1150
+
+class CanvasErrorBoundary extends Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="absolute inset-0 flex items-center justify-center bg-[#0b0a09] text-center px-6">
+          <div className="max-w-md">
+            <div className="text-amber-400 text-sm tracking-[0.25em] uppercase mb-3">Graphics unavailable</div>
+            <h2 className="text-2xl font-bold text-stone-100 mb-3">WebGL could not start</h2>
+            <p className="text-stone-400 text-sm mb-6">Lost in Space needs WebGL for its 3D view. Try a recent browser with hardware acceleration enabled.</p>
+            <button onClick={() => window.location.reload()} className="px-5 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-semibold text-sm">Retry</button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
+function rosterLabel(enemies) {
+  const counts = {}
+  ;(enemies || []).forEach((e) => { counts[e.type] = (counts[e.type] || 0) + 1 })
+  return Object.entries(counts).map(([t, n]) => `${t}${n > 1 ? ` ×${n}` : ''}`).join(' · ')
+}
 
 export default function Page() {
-  const [screen, setScreen] = useState('start') // start | playing | win | dead
+  const [screen, setScreen] = useState('start')
   const [currentMapId, setCurrentMapId] = useState('crash_site')
   const [unlocked, setUnlocked] = useState({ crash_site: true })
   const [mapState, setMapState] = useState({ collected: {}, energyFound: false, repaired: false, checkpoints: {} })
   const [oxygen, setOxygen] = useState(MAX_OXYGEN)
-  const [ammo, setAmmo] = useState(20)
+  const [mag, setMag] = useState(MAG_SIZE)
+  const [reserve, setReserve] = useState(60)
+  const [reloading, setReloading] = useState(false)
   const [bursts, setBursts] = useState([])
   const [enemiesAlive, setEnemiesAlive] = useState({})
   const [pickupsTaken, setPickupsTaken] = useState({})
   const [bossAlive, setBossAlive] = useState(false)
+  const [bossHp, setBossHp] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [volume, setVolumeState] = useState(0.7)
   const [mouseSens, setMouseSens] = useState(0.005)
-  const bossHpRef = useRef(8)
-  const shakeRef = useRef(0)
+  const [quality, setQuality] = useState('auto')
+  const [reduceShake, setReduceShake] = useState(false)
+  const [score, setScore] = useState(0)
+  const [lastScore, setLastScore] = useState(0)
+  const [damageFlash, setDamageFlash] = useState(false)
+  const [hud, setHud] = useState({ ads: false, moving: false, jetting: false, sprinting: false, fuel: 1, dashCd: 0, spread: 14, hitKind: null, hitAge: 9999, killAge: 9999 })
 
-  const keys = useRef({ w: false, a: false, s: false, d: false, space: false })
+  const bossHpRef = useRef(48)
+  const shakeRef = useRef(0)
+  const keys = useRef({ w: false, a: false, s: false, d: false, space: false, shift: false, dash: false })
   const playerRef = useRef(null)
-  const cameraAngle = useRef(0)
-  const mobileInput = useRef({ x: 0, y: 0, jump: false })
+  const cameraAngle = useRef(Math.PI)
+  const mobileInput = useRef({ x: 0, y: 0, jump: false, jet: false, dash: false })
   const platformsRef = useRef([])
   const spawnRef = useRef([0, 3, 4])
-  const bulletsRef = useRef(Array.from({ length: 24 }, () => ({ alive: false, life: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3() })))
+  const bulletsRef = useRef(Array.from({ length: 48 }, () => ({ alive: false, life: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3() })))
+  const enemyProjectilesRef = useRef(Array.from({ length: 40 }, () => ({ alive: false, life: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), radius: 0.16, dmg: 10, grav: 0 })))
+  const enemyRegistryRef = useRef({})
+  const combatRef = useRef({ ads: false, recoil: 0, shotId: 0, moving: false, sprinting: false, jetting: false, grounded: true, fuel: 1, dashCd: 0, slide: 0, landDip: 0, hitKind: null, hitAt: 0, killAt: 0 })
+  const magRef = useRef(MAG_SIZE)
+  const reserveRef = useRef(60)
+  const reloadingRef = useRef(false)
+  const reloadTimerRef = useRef(null)
+  const triggerHeldRef = useRef(false)
+  const lastShotRef = useRef(0)
+  const dryClickAtRef = useRef(0)
+  const screenRef = useRef('start')
+  const bossAliveRef = useRef(false)
+  const enemiesAliveRef = useRef({})
+  const currentMapRef = useRef('crash_site')
+  const damageTimerRef = useRef(null)
+  const tmpMuzzle = useRef(new THREE.Vector3())
+  const tmpAim = useRef(new THREE.Vector3())
   const [isMobile, setIsMobile] = useState(false)
 
   const map = MAPS[currentMapId]
 
-  // Load progress
+  const setMagBoth = (v) => { magRef.current = v; setMag(v) }
+  const setReserveBoth = (v) => { reserveRef.current = v; setReserve(v) }
+
   useEffect(() => {
     try {
       const s = localStorage.getItem('lis_progress')
@@ -66,48 +128,143 @@ export default function Page() {
     } catch {}
   }, [])
 
-  // Save unlocked maps
-  useEffect(() => {
-    try { localStorage.setItem('lis_progress', JSON.stringify({ unlocked })) } catch {}
-  }, [unlocked])
-
+  useEffect(() => { try { localStorage.setItem('lis_progress', JSON.stringify({ unlocked })) } catch {} }, [unlocked])
   useEffect(() => { setIsMobile(/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.innerWidth < 768) }, [])
+  useEffect(() => { screenRef.current = screen; bossAliveRef.current = bossAlive; enemiesAliveRef.current = enemiesAlive; currentMapRef.current = currentMapId }, [screen, bossAlive, enemiesAlive, currentMapId])
 
-  // Update platformsRef and spawn when map changes
   useEffect(() => {
     platformsRef.current = map.platforms
     spawnRef.current = map.spawn
     setEnemiesAlive(Object.fromEntries(map.enemies.map((e) => [e.id, true])))
     setPickupsTaken({})
-    if (map.boss) { setBossAlive(true); bossHpRef.current = map.boss.hp }
+    if (map.boss) { setBossAlive(true); bossHpRef.current = map.boss.hp; setBossHp(map.boss.hp) }
     else setBossAlive(false)
   }, [currentMapId, map])
 
-  // Apply volume to sfx module
   useEffect(() => { setSfxVolume(volume) }, [volume])
+  useEffect(() => () => { if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current) }, [])
 
-  // Clear input state on pause to avoid stuck keys
+  // Stop all input + jetpack when leaving gameplay / opening settings
   useEffect(() => {
-    if (settingsOpen) {
-      keys.current.w = false; keys.current.a = false; keys.current.s = false; keys.current.d = false; keys.current.space = false
-      if (mobileInput.current) { mobileInput.current.x = 0; mobileInput.current.y = 0; mobileInput.current.jump = false }
+    if (settingsOpen || screen !== 'playing') {
+      keys.current = { w: false, a: false, s: false, d: false, space: false, shift: false, dash: false }
+      triggerHeldRef.current = false
+      combatRef.current.ads = false
+      mobileInput.current.x = 0; mobileInput.current.y = 0; mobileInput.current.jump = false; mobileInput.current.jet = false; mobileInput.current.dash = false
+      sfx.jetpack(false)
     }
-  }, [settingsOpen])
+  }, [settingsOpen, screen])
+
+  const startReload = () => {
+    if (reloadingRef.current || magRef.current >= MAG_SIZE || reserveRef.current <= 0) return
+    reloadingRef.current = true
+    setReloading(true)
+    sfx.reload()
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current)
+    reloadTimerRef.current = setTimeout(() => {
+      const need = MAG_SIZE - magRef.current
+      const take = Math.min(need, reserveRef.current)
+      setMagBoth(magRef.current + take)
+      setReserveBoth(reserveRef.current - take)
+      reloadingRef.current = false
+      setReloading(false)
+    }, RELOAD_MS)
+  }
+
+  const fireBullet = () => {
+    const now = performance.now()
+    if (now - lastShotRef.current < FIRE_INTERVAL) return
+    if (!playerRef.current?.position || reloadingRef.current) return
+    if (magRef.current <= 0) {
+      if (now - dryClickAtRef.current > 280) { dryClickAtRef.current = now; sfx.dryFire() }
+      startReload()
+      return
+    }
+    const slot = bulletsRef.current.find((b) => !b.alive)
+    if (!slot) return
+    lastShotRef.current = now
+
+    const p = playerRef.current.position
+    const combat = combatRef.current
+    // Muzzle world position (falls back to chest height)
+    if (playerRef.current.muzzle?.current) playerRef.current.muzzle.current.getWorldPosition(tmpMuzzle.current)
+    else tmpMuzzle.current.set(p.x, p.y + 1.35, p.z)
+
+    const a = cameraAngle.current
+    const aimDir = new THREE.Vector3(Math.sin(a), 0, Math.cos(a))
+    tmpAim.current.copy(p).addScaledVector(aimDir, 34)
+    tmpAim.current.y = p.y + 1.5
+
+    // Aim assist: snap to a registered enemy inside a forward cone
+    const ads = !!combat.ads
+    const coneDot = ads ? 0.965 : 0.9
+    let bestDot = coneDot
+    let bestTarget = null
+    const registry = enemyRegistryRef.current
+    for (const id of Object.keys(registry)) {
+      const alive = id === 'boss' ? bossAliveRef.current : enemiesAliveRef.current[id]
+      if (!alive) continue
+      const ep = registry[id]
+      const toE = new THREE.Vector3(ep.x - p.x, (ep.y + 0.2) - (p.y + 1.4), ep.z - p.z)
+      const len = toE.length()
+      if (len < 0.6 || len > 28 || len < 0.001) continue
+      toE.divideScalar(len)
+      const dot = aimDir.x * toE.x + aimDir.z * toE.z
+      if (dot > bestDot) { bestDot = dot; bestTarget = ep }
+    }
+    if (bestTarget) tmpAim.current.set(bestTarget.x, bestTarget.y + 0.25, bestTarget.z)
+
+    // Spread: tight when ADS, wide when hip-firing / moving / jetting
+    const spread = ads ? 0.006 : combat.jetting ? 0.055 : combat.moving ? 0.038 : 0.02
+    const right = new THREE.Vector3().crossVectors(aimDir, new THREE.Vector3(0, 1, 0))
+    tmpAim.current.addScaledVector(right, (Math.random() - 0.5) * 2 * spread * 30)
+    tmpAim.current.y += (Math.random() - 0.5) * 2 * spread * 30
+    tmpAim.current.y += combat.recoil * 0.22
+
+    const dir = tmpAim.current.clone().sub(tmpMuzzle.current).normalize()
+    slot.alive = true
+    slot.life = 1.6
+    slot.pos.copy(tmpMuzzle.current)
+    slot.vel.copy(dir).multiplyScalar(38)
+
+    combat.shotId += 1
+    combat.recoil = Math.min(1, combat.recoil + (ads ? 0.16 : 0.3))
+    setMagBoth(magRef.current - 1)
+    if (magRef.current <= 0) startReload()
+    sfx.shoot()
+    shakeRef.current = Math.min(0.5, shakeRef.current + (ads ? 0.03 : 0.06))
+  }
+
+  // Automatic fire while trigger held
+  useEffect(() => {
+    if (screen !== 'playing' || settingsOpen) return
+    const id = setInterval(() => { if (triggerHeldRef.current) fireBullet() }, 55)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, settingsOpen])
 
   // Keyboard
   useEffect(() => {
+    const clearAll = () => {
+      keys.current = { w: false, a: false, s: false, d: false, space: false, shift: false, dash: false }
+      triggerHeldRef.current = false
+      combatRef.current.ads = false
+    }
     const down = (e) => {
-      if (screen !== 'playing' || settingsOpen) return
       const k = e.key.toLowerCase()
-      if (k === 'escape') { setSettingsOpen(true); return }
+      if (k === 'escape' && screen === 'playing') { setSettingsOpen((o) => !o); return }
+      if (screen !== 'playing' || settingsOpen) return
       if (k === 'w' || k === 'arrowup') keys.current.w = true
       if (k === 's' || k === 'arrowdown') keys.current.s = true
       if (k === 'a' || k === 'arrowleft') keys.current.a = true
       if (k === 'd' || k === 'arrowright') keys.current.d = true
       if (k === ' ') { keys.current.space = true; e.preventDefault() }
+      if (k === 'shift') keys.current.shift = true
+      if (k === 'c' || k === 'control') keys.current.dash = true
+      if (k === 'r') startReload()
       if (k === 'q') cameraAngle.current += 0.08
       if (k === 'e') cameraAngle.current -= 0.08
-      if (k === 'f' || k === 'enter') fireBullet()
+      if (k === 'f' || k === 'enter') { triggerHeldRef.current = true; fireBullet() }
     }
     const up = (e) => {
       const k = e.key.toLowerCase()
@@ -116,99 +273,125 @@ export default function Page() {
       if (k === 'a' || k === 'arrowleft') keys.current.a = false
       if (k === 'd' || k === 'arrowright') keys.current.d = false
       if (k === ' ') keys.current.space = false
+      if (k === 'shift') keys.current.shift = false
+      if (k === 'c' || k === 'control') keys.current.dash = false
+      if (k === 'f' || k === 'enter') triggerHeldRef.current = false
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
-    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up) }
-  }, [screen, ammo, settingsOpen])
+    window.addEventListener('blur', clearAll)
+    return () => { window.removeEventListener('keydown', down); window.removeEventListener('keyup', up); window.removeEventListener('blur', clearAll) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, settingsOpen])
 
-  // Mouse drag rotate camera + click to shoot
+  // Mouse: LMB fire (hold), RMB aim, drag rotates camera
   useEffect(() => {
     let isDown = false, lastX = 0, dragged = false
-    const md = (e) => { if (settingsOpen) return; isDown = true; lastX = e.clientX; dragged = false }
+    const md = (e) => {
+      if (settingsOpen || screen !== 'playing' || e.target?.tagName !== 'CANVAS') return
+      if (e.button === 0) { isDown = true; lastX = e.clientX; dragged = false; triggerHeldRef.current = true; fireBullet() }
+      if (e.button === 2) combatRef.current.ads = true
+    }
     const mu = (e) => {
-      if (settingsOpen) { isDown = false; return }
-      if (isDown && !dragged && screen === 'playing' && e.target?.tagName === 'CANVAS') fireBullet()
-      isDown = false
+      if (e.button === 0) { isDown = false; triggerHeldRef.current = false }
+      if (e.button === 2) combatRef.current.ads = false
     }
     const mm = (e) => {
       if (!isDown || settingsOpen) return
       const dx = e.clientX - lastX; lastX = e.clientX
-      if (Math.abs(dx) > 2) dragged = true
+      if (Math.abs(dx) > 2) { dragged = true; triggerHeldRef.current = false }
       cameraAngle.current -= dx * mouseSens
     }
+    const cm = (e) => { if (screen === 'playing') e.preventDefault() }
     window.addEventListener('mousedown', md)
     window.addEventListener('mouseup', mu)
     window.addEventListener('mousemove', mm)
-    return () => { window.removeEventListener('mousedown', md); window.removeEventListener('mouseup', mu); window.removeEventListener('mousemove', mm) }
-  }, [screen, ammo, mouseSens, settingsOpen])
+    window.addEventListener('contextmenu', cm)
+    return () => { window.removeEventListener('mousedown', md); window.removeEventListener('mouseup', mu); window.removeEventListener('mousemove', mm); window.removeEventListener('contextmenu', cm) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, mouseSens, settingsOpen])
 
-  const fireBullet = () => {
-    if (!playerRef.current?.position) return
-    if (ammo <= 0) return
-    const slot = bulletsRef.current.find((b) => !b.alive)
-    if (!slot) return
-    const a = cameraAngle.current
-    const p = playerRef.current.position
-    let dir = new THREE.Vector3(Math.sin(a), 0.08, Math.cos(a)).normalize()
-    // Aim-assist: snap to nearest alive enemy within a forward cone (~25°)
-    const m = MAPS[currentMapId]
-    let bestDot = 0.9
-    let bestDir = null
-    for (const e of m.enemies) {
-      if (!enemiesAlive[e.id]) continue
-      const ex = e.pos[0] - p.x
-      const ey = (e.pos[1] + 0.6) - (p.y + 1.3)
-      const ez = e.pos[2] - p.z
-      const len = Math.hypot(ex, ey, ez)
-      if (len < 0.5 || len > 22) continue
-      const nx = ex / len, ny = ey / len, nz = ez / len
-      const dot = dir.x * nx + dir.y * ny + dir.z * nz
-      if (dot > bestDot) { bestDot = dot; bestDir = new THREE.Vector3(nx, ny, nz) }
-    }
-    if (bestDir) dir.copy(bestDir)
-    slot.alive = true
-    slot.life = 1.8
-    slot.pos.set(p.x + dir.x * 0.6, p.y + 1.3, p.z + dir.z * 0.6)
-    slot.vel.copy(dir).multiplyScalar(22)
-    setAmmo((a) => a - 1)
-    sfx.jump()
-  }
+  // HUD poll (crosshair spread, hitmarkers, jet/dash state)
+  useEffect(() => {
+    if (screen !== 'playing') return
+    const id = setInterval(() => {
+      const c = combatRef.current
+      const now = Date.now()
+      const spread = Math.min(26, (c.ads ? 5 : 12) + (c.moving && !c.ads ? 5 : 0) + c.recoil * 14 + (c.jetting ? 5 : 0))
+      setHud({
+        ads: !!c.ads, moving: !!c.moving, jetting: !!c.jetting, sprinting: !!c.sprinting,
+        fuel: c.fuel, dashCd: c.dashCd, spread,
+        hitKind: c.hitKind, hitAge: now - (c.hitAt || 0), killAge: now - (c.killAt || 0),
+      })
+    }, 80)
+    return () => clearInterval(id)
+  }, [screen])
 
-  // Oxygen drain loop
+  // Oxygen drain
   useEffect(() => {
     if (screen !== 'playing' || settingsOpen) return
     const id = setInterval(() => {
       setOxygen((o) => {
         const n = Math.max(0, o - OXYGEN_DRAIN * 0.1)
-        if (n <= 0) { setScreen('dead'); }
+        if (n <= 0) setScreen('dead')
         return n
       })
     }, 100)
     return () => clearInterval(id)
   }, [screen, settingsOpen])
 
-  const refillOxygen = (delta) => {
-    setOxygen((o) => Math.min(MAX_OXYGEN, o + delta * 25))
-  }
+  const refillOxygen = (delta) => setOxygen((o) => Math.min(MAX_OXYGEN, o + delta * 25))
+
   const hurtPlayer = (amount = 18) => {
+    if (!amount || amount <= 0) { shakeRef.current = Math.min(0.65, shakeRef.current + 0.45); return } // telegraph only
     setOxygen((o) => {
       const n = Math.max(0, o - amount)
       if (n <= 0) setScreen('dead')
       return n
     })
-    shakeRef.current = Math.min(0.6, (shakeRef.current || 0) + 0.4)
+    shakeRef.current = Math.min(0.85, shakeRef.current + 0.25 + amount / 60)
     sfx.hurt()
+    setDamageFlash(true)
+    if (damageTimerRef.current) clearTimeout(damageTimerRef.current)
+    damageTimerRef.current = setTimeout(() => setDamageFlash(false), 200)
   }
+
+  const addBurst = (position, color, kind = 'burst') => {
+    const id = Date.now() + Math.random()
+    setBursts((b) => [...b.slice(-11), { id, position, color, kind }])
+    setTimeout(() => setBursts((b) => b.filter((x) => x.id !== id)), kind === 'explosion' ? 1200 : 950)
+  }
+
+  const onEnemyHit = (kind) => {
+    const c = combatRef.current
+    c.hitKind = kind
+    c.hitAt = Date.now()
+    setBossHp(bossHpRef.current)
+    if (kind === 'hit') sfx.hitmarker()
+    else if (kind === 'headshot') sfx.headshot()
+    else if (kind === 'clang') sfx.clang()
+  }
+
+  const handleEnemyDeath = (pos, cfg) => {
+    const points = cfg?.score || 100
+    setScore((s) => s + points)
+    setLastScore(points)
+    combatRef.current.killAt = Date.now()
+    addBurst(pos, cfg?.color || '#ffb35c', 'explosion')
+    sfx.explosion(points >= 400)
+    setTimeout(() => sfx.killConfirm(), 70)
+  }
+
   const handlePickup = (id, type) => {
     setPickupsTaken((s) => {
       if (s[id]) return s
       sfx.pickup()
-      if (type === 'ammo') setAmmo((a) => a + 5)
+      if (type === 'ammo') setReserveBoth(Math.min(240, reserveRef.current + 30))
       else setOxygen((o) => Math.min(MAX_OXYGEN, o + 30))
       return { ...s, [id]: true }
     })
   }
+
   const resetProgress = () => {
     try { localStorage.removeItem('lis_progress') } catch {}
     setUnlocked({ crash_site: true })
@@ -218,29 +401,22 @@ export default function Page() {
   const handleCollect = (id) => {
     setMapState((s) => {
       if (s.collected[id]) return s
-      const next = { ...s, collected: { ...s.collected, [id]: true } }
       const part = (map.parts || []).find((p) => p.id === id)
-      if (part) {
-        const burstId = Date.now() + Math.random()
-        setBursts((b) => [...b, { id: burstId, position: part.pos, color: part.color }])
-        setTimeout(() => setBursts((b) => b.filter((x) => x.id !== burstId)), 1000)
-      }
+      if (part) addBurst(part.pos, part.color, 'pickup')
       sfx.collect()
-      return next
+      return { ...s, collected: { ...s.collected, [id]: true } }
     })
   }
   const handleEnergyCore = () => {
     setMapState((s) => ({ ...s, energyFound: true }))
     sfx.collect()
-    const burstId = Date.now()
-    setBursts((b) => [...b, { id: burstId, position: map.energyCore.pos, color: map.energyCore.color }])
-    setTimeout(() => setBursts((b) => b.filter((x) => x.id !== burstId)), 1000)
+    if (map.energyCore) addBurst(map.energyCore.pos, map.energyCore.color, 'pickup')
   }
   const handleCheckpoint = (id, spawn) => {
     setMapState((s) => {
       if (s.checkpoints[id]) return s
       spawnRef.current = spawn
-      sfx.start()
+      sfx.checkpoint()
       return { ...s, checkpoints: { ...s.checkpoints, [id]: true } }
     })
   }
@@ -253,17 +429,23 @@ export default function Page() {
     setTimeout(() => goToMap(next), 600)
   }
   const goToMap = (id) => {
+    if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current)
+    reloadingRef.current = false
+    setReloading(false)
     setCurrentMapId(id)
     setMapState({ collected: {}, energyFound: false, repaired: false, checkpoints: {} })
     setOxygen(MAX_OXYGEN)
-    setAmmo(20)
+    setMagBoth(MAG_SIZE)
+    setReserveBoth(60)
     setBursts([])
     bulletsRef.current.forEach((b) => { b.alive = false })
+    enemyProjectilesRef.current.forEach((b) => { b.alive = false })
     spawnRef.current = MAPS[id].spawn
     setTimeout(() => playerRef.current?.reset?.(MAPS[id].spawn), 50)
   }
 
   const startGame = (mapId) => {
+    setScore(0)
     goToMap(mapId)
     setScreen('playing')
     sfx.start()
@@ -274,7 +456,6 @@ export default function Page() {
     playerRef.current?.reset?.(spawnRef.current)
   }
 
-  // Objective state per map
   const collectedCount = Object.keys(mapState.collected).length
   let objectiveDone = false
   let objectiveLabel = ''
@@ -286,206 +467,358 @@ export default function Page() {
     objectiveLabel = mapState.energyFound ? 'Core acquired' : 'Find Energy Core'
   } else if (currentMapId === 'space_ruins') {
     objectiveDone = collectedCount >= 3 && !bossAlive
-    objectiveLabel = `${collectedCount}/3 parts${bossAlive ? ' · Boss alive!' : ''}`
+    objectiveLabel = `${collectedCount}/3 parts${bossAlive ? ' · Overlord alive' : ''}`
   }
+
+  const bossFrac = map.boss ? Math.max(0, bossHp / map.boss.hp) : 0
+  const bossPhase = bossFrac > 0.66 ? 1 : bossFrac > 0.33 ? 2 : 3
+  const dpr = quality === 'ultra' ? [1, 2] : quality === 'performance' ? [1, 1.15] : [1, 1.75]
+  const hitVisible = hud.hitAge < 200 && hud.hitKind && hud.hitKind !== 'kill'
+  const killVisible = hud.killAge < 750
+  const hitColor = hud.hitKind === 'headshot' ? '#ffb35c' : hud.hitKind === 'clang' ? '#9a938a' : '#f5f1e8'
 
   return (
     <main className="fixed inset-0 w-full h-full bg-black text-white overflow-hidden select-none">
-      <Canvas shadows camera={{ position: [0, 8, 12], fov: 60 }} gl={{ antialias: true, powerPreference: 'high-performance' }} dpr={[1, 1.5]} frameloop={settingsOpen ? 'demand' : 'always'}>
-        <color attach="background" args={[map.bgColor]} />
-        <fog attach="fog" args={[map.bgColor, map.fogNear, map.fogFar]} />
-        <ambientLight intensity={map.ambient} />
-        <directionalLight position={[15, 25, 10]} intensity={1.0} color={map.sunColor} castShadow shadow-mapSize-width={1024} shadow-mapSize-height={1024} />
-        <directionalLight position={[-15, 10, -10]} intensity={0.3} color={map.rimColor} />
-        <Stars radius={120} depth={60} count={map.starCount} factor={4} saturation={0} fade speed={0.4} />
+      <CanvasErrorBoundary>
+        <Canvas
+          shadows
+          dpr={dpr}
+          camera={{ position: [0, 7, 13], fov: 60, near: 0.1, far: 520 }}
+          gl={{ antialias: true, powerPreference: 'high-performance', toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.12 }}
+          frameloop={settingsOpen ? 'demand' : 'always'}
+        >
+          <color attach="background" args={[map.bgColor]} />
+          <fog attach="fog" args={[map.bgColor, map.fogNear, map.fogFar]} />
+          <hemisphereLight args={['#8fa3b8', '#3a2f26', 0.55]} />
+          <ambientLight intensity={map.ambient} />
+          <directionalLight
+            position={[18, 30, 12]}
+            intensity={2.6}
+            color={map.sunColor}
+            castShadow
+            shadow-mapSize-width={2048}
+            shadow-mapSize-height={2048}
+            shadow-camera-left={-38}
+            shadow-camera-right={38}
+            shadow-camera-top={38}
+            shadow-camera-bottom={-38}
+            shadow-camera-near={1}
+            shadow-camera-far={95}
+            shadow-bias={-0.00035}
+            shadow-normalBias={0.03}
+          />
+          <directionalLight position={[-18, 12, -14]} intensity={0.7} color={map.rimColor} />
+          <Stars radius={130} depth={50} count={map.starCount} factor={4} saturation={0} fade speed={0.4} />
 
-        <Suspense fallback={null}>
-          {map.platforms.map((p, i) => (
-            <Platform key={i} pos={p.pos} size={p.size} color={p.color} />
-          ))}
-          {map.crystals?.map((c, i) => (
-            <Crystal key={i} pos={c.pos} color={c.color} />
-          ))}
-          {map.showBrokenShip && <BrokenShip />}
-          <RepairedShip active={screen === 'win' && currentMapId === 'space_ruins'} />
+          <SceneEnvironment resolution={256}>
+            <color attach="background" args={['#191c1e']} />
+            <Lightformer intensity={3.2} position={[0, 5, 0]} rotation-x={Math.PI / 2} scale={[9, 9, 1]} />
+            <Lightformer intensity={1.6} position={[-5, 2, -3]} rotation-y={Math.PI / 2} scale={[6, 3, 1]} color="#d8c8a8" />
+            <Lightformer intensity={1.2} position={[5, 1, 3]} rotation-y={-Math.PI / 2} scale={[6, 2, 1]} color="#9fb4c4" />
+          </SceneEnvironment>
 
-          {(map.parts || []).map((part) => (
-            <Part key={part.id} pos={part.pos} color={part.color} collected={!!mapState.collected[part.id]} onCollect={() => handleCollect(part.id)} playerRef={playerRef} />
-          ))}
-          {map.energyCore && (
-            <EnergyCore pos={map.energyCore.pos} color={map.energyCore.color} collected={mapState.energyFound} onCollect={handleEnergyCore} playerRef={playerRef} />
+          <Suspense fallback={null}>
+            <GameEnvironment mapId={currentMapId} platforms={map.platforms} />
+            {map.platforms.map((p, i) => (
+              <Platform key={i} pos={p.pos} size={p.size} color={p.color} theme={currentMapId} />
+            ))}
+            {map.crystals?.map((c, i) => (
+              <Crystal key={i} pos={c.pos} color={c.color} />
+            ))}
+            {map.showBrokenShip && <BrokenShip />}
+            <RepairedShip active={screen === 'win' && currentMapId === 'space_ruins'} />
+
+            {(map.parts || []).map((part) => (
+              <Part key={part.id} pos={part.pos} color={part.color} collected={!!mapState.collected[part.id]} onCollect={() => handleCollect(part.id)} playerRef={playerRef} />
+            ))}
+            {map.energyCore && (
+              <EnergyCore pos={map.energyCore.pos} color={map.energyCore.color} collected={mapState.energyFound} onCollect={handleEnergyCore} playerRef={playerRef} />
+            )}
+
+            {map.enemies.map((e) => (
+              <Enemy
+                key={`${currentMapId}-${e.id}`}
+                id={e.id}
+                type={e.type}
+                spawn={e.pos}
+                alive={!!enemiesAlive[e.id]}
+                playerRef={playerRef}
+                bulletsRef={bulletsRef}
+                enemyProjectilesRef={enemyProjectilesRef}
+                registryRef={enemyRegistryRef}
+                platformsRef={platformsRef}
+                onHit={onEnemyHit}
+                onHurtPlayer={(d) => hurtPlayer(d)}
+                onDeath={(deathPos, cfg) => { setEnemiesAlive((s) => ({ ...s, [e.id]: false })); handleEnemyDeath(deathPos, cfg) }}
+              />
+            ))}
+            {map.boss && (
+              <Boss
+                spawn={map.boss.pos}
+                alive={bossAlive}
+                maxHp={map.boss.hp}
+                playerRef={playerRef}
+                bulletsRef={bulletsRef}
+                enemyProjectilesRef={enemyProjectilesRef}
+                registryRef={enemyRegistryRef}
+                platformsRef={platformsRef}
+                hpRef={bossHpRef}
+                onHit={onEnemyHit}
+                onHurtPlayer={(d) => hurtPlayer(d)}
+                onDeath={(deathPos, cfg) => { setBossAlive(false); setBossHp(0); handleEnemyDeath(deathPos, cfg) }}
+              />
+            )}
+            {(map.pickups || []).map((pk) => (
+              <Pickup key={pk.id} id={pk.id} pos={pk.pos} type={pk.type} taken={!!pickupsTaken[pk.id]} playerRef={playerRef} onTake={handlePickup} />
+            ))}
+            {map.oxygenStations.map((o, i) => (
+              <OxygenStation key={i} pos={o.pos} playerRef={playerRef} onRefill={refillOxygen} />
+            ))}
+            {map.checkpoints.map((c) => (
+              <Checkpoint key={c.id} id={c.id} pos={c.pos} activated={!!mapState.checkpoints[c.id]} playerRef={playerRef} onActivate={handleCheckpoint} />
+            ))}
+            <Portal key={currentMapId} pos={map.portal.pos} active={objectiveDone} playerRef={playerRef} onEnter={enterPortal} />
+
+            <Bullets bulletsRef={bulletsRef} />
+            <EnemyBullets projectilesRef={enemyProjectilesRef} playerRef={playerRef} onHitPlayer={(d) => hurtPlayer(d)} />
+
+            <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} combatRef={combatRef} />
+            <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} shakeRef={shakeRef} combatRef={combatRef} cinematic={screen !== 'playing'} reduceShake={reduceShake} />
+            <CompassUpdater playerRef={playerRef} cameraAngle={cameraAngle} mapState={mapState} mapId={currentMapId} />
+            {bursts.map((b) => (<ParticleBurst key={b.id} position={b.position} color={b.color} kind={b.kind} />))}
+          </Suspense>
+
+          {quality !== 'performance' && (
+            <EffectComposer multisampling={quality === 'ultra' ? 4 : 2}>
+              <Bloom mipmapBlur intensity={0.75} luminanceThreshold={0.72} luminanceSmoothing={0.18} />
+              <Vignette offset={0.22} darkness={0.58} />
+            </EffectComposer>
           )}
-
-          {map.enemies.map((e) => (
-            <Enemy key={e.id} spawn={e.pos} alive={!!enemiesAlive[e.id]} playerRef={playerRef} bulletsRef={bulletsRef} onHurtPlayer={() => hurtPlayer(HURT_DRAIN)} onDeath={() => setEnemiesAlive((s) => ({ ...s, [e.id]: false }))} />
-          ))}
-          {map.boss && (
-            <Boss spawn={map.boss.pos} alive={bossAlive} playerRef={playerRef} bulletsRef={bulletsRef} hpRef={bossHpRef} onHurtPlayer={(d) => hurtPlayer(d)} onDeath={() => { setBossAlive(false); sfx.win() }} />
-          )}
-          {(map.pickups || []).map((pk) => (
-            <Pickup key={pk.id} id={pk.id} pos={pk.pos} type={pk.type} taken={!!pickupsTaken[pk.id]} playerRef={playerRef} onTake={handlePickup} />
-          ))}
-          {map.oxygenStations.map((o, i) => (
-            <OxygenStation key={i} pos={o.pos} playerRef={playerRef} onRefill={refillOxygen} />
-          ))}
-          {map.checkpoints.map((c) => (
-            <Checkpoint key={c.id} id={c.id} pos={c.pos} activated={!!mapState.checkpoints[c.id]} playerRef={playerRef} onActivate={handleCheckpoint} />
-          ))}
-          <Portal key={currentMapId} pos={map.portal.pos} active={objectiveDone} playerRef={playerRef} onEnter={enterPortal} />
-
-          <Bullets bulletsRef={bulletsRef} />
-
-          <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} />
-          <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} shakeRef={shakeRef} />
-          <CompassUpdater playerRef={playerRef} cameraAngle={cameraAngle} mapState={mapState} mapId={currentMapId} />
-          {bursts.map((b) => (<ParticleBurst key={b.id} position={b.position} color={b.color} />))}
-        </Suspense>
-      </Canvas>
+        </Canvas>
+      </CanvasErrorBoundary>
 
       {screen === 'playing' && (
         <>
-          {/* Top HUD */}
-          <div className="absolute top-3 left-3 right-3 flex flex-wrap justify-between items-start pointer-events-none gap-2">
-            <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl px-4 py-2.5 max-w-[60%]">
-              <div className="text-[10px] text-cyan-300/80 uppercase tracking-wider font-semibold">{map.name}</div>
-              <div className="text-sm font-medium leading-tight">{map.objective}</div>
-              <div className="text-xs text-white/60 mt-0.5">{objectiveLabel}{objectiveDone ? ' · Portal active!' : ''}</div>
-            </div>
-            <div className="flex items-stretch gap-2">
-              <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl px-3 py-2 flex flex-col items-center justify-center min-w-[72px]">
-                <div className="text-[10px] text-white/60 uppercase tracking-wider mb-0.5">Goal</div>
-                <div className="relative w-10 h-10 rounded-full border border-white/20 flex items-center justify-center">
-                  <Navigation id="compass-arrow" className="w-5 h-5 text-cyan-300" style={{ transform: 'rotate(0deg)', filter: 'drop-shadow(0 0 6px rgba(103,232,249,0.6))' }} />
-                </div>
-                <div id="compass-dist" className="text-[10px] text-white/70 mt-0.5 tabular-nums">— m</div>
-              </div>
-              <button onClick={() => setSettingsOpen(true)} className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl px-3 py-3 hover:bg-white/10 pointer-events-auto">
-                <Settings className="w-5 h-5 text-white/80" />
-              </button>
+          {/* Objective */}
+          <div className="absolute top-3 left-3 pointer-events-none">
+            <div className="hud-panel bg-black/55 backdrop-blur-md border-l-2 border-amber-500 px-4 py-2.5">
+              <div className="text-[10px] text-stone-400 uppercase tracking-[0.2em]">{map.name}</div>
+              <div className="text-sm font-semibold leading-tight text-stone-100">{map.objective}</div>
+              <div className="text-xs text-teal-200/80 mt-0.5">{objectiveLabel}{objectiveDone ? ' · Portal active' : ''}</div>
             </div>
           </div>
 
-          {/* Boss HP bar */}
+          {/* Compass + settings */}
+          <div className="absolute top-3 right-3 flex items-stretch gap-2">
+            <div className="hud-panel bg-black/55 backdrop-blur-md px-3 py-2 flex flex-col items-center justify-center min-w-[68px] pointer-events-none">
+              <div className="text-[9px] text-stone-500 uppercase tracking-widest">Objective</div>
+              <Navigation id="compass-arrow" className="w-5 h-5 text-amber-400 my-0.5" style={{ transform: 'rotate(0deg)' }} />
+              <div id="compass-dist" className="text-[10px] text-stone-300 tabular-nums">— m</div>
+            </div>
+            <button onClick={() => setSettingsOpen(true)} className="hud-panel bg-black/55 backdrop-blur-md px-3 hover:bg-white/10 border border-white/10" aria-label="Settings">
+              <Settings className="w-5 h-5 text-stone-200" />
+            </button>
+          </div>
+
+          {/* Boss bar */}
           {map.boss && bossAlive && (
-            <div className="absolute top-24 left-1/2 -translate-x-1/2 bg-black/60 backdrop-blur-md border border-red-500/30 rounded-xl px-4 py-2 w-72 pointer-events-none">
-              <div className="flex items-center gap-2 text-[10px] text-red-300 uppercase tracking-wider mb-1"><Heart className="w-3 h-3" /> Alien Overlord</div>
-              <div className="h-2.5 bg-white/10 rounded-full overflow-hidden">
-                <div className="h-full bg-gradient-to-r from-red-500 to-pink-500 transition-all" style={{ width: `${Math.max(0, bossHpRef.current) / (map.boss.hp) * 100}%`, boxShadow: '0 0 10px #ff2266' }} />
+            <div className="absolute top-[4.5rem] left-1/2 -translate-x-1/2 hud-panel bg-black/60 backdrop-blur-md border-t-2 border-red-500/70 px-4 py-2 w-[min(420px,82vw)] pointer-events-none">
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.18em] mb-1.5">
+                <span className="flex items-center gap-1.5 text-red-300"><Skull className="w-3.5 h-3.5" /> Alien Overlord</span>
+                <span className="text-stone-400">Phase {bossPhase} · {Math.max(0, bossHp)} HP</span>
+              </div>
+              <div className="h-2 bg-white/10 overflow-hidden" style={{ clipPath: 'polygon(0 0,100% 0,calc(100% - 6px) 100%,0 100%)' }}>
+                <div className="h-full transition-all duration-150" style={{ width: `${Math.max(0, bossFrac * 100)}%`, background: '#e05236' }} />
               </div>
             </div>
           )}
 
-          {/* Bottom-left: Oxygen + Ammo */}
-          <div className="absolute bottom-3 left-3 flex flex-col gap-2 pointer-events-none">
-            <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl px-3 py-2 w-56">
-              <div className="flex items-center gap-1.5 text-[10px] text-cyan-300 uppercase tracking-wider mb-1"><Wind className="w-3 h-3" /> Oxygen</div>
-              <div className="h-2 bg-white/10 rounded-full overflow-hidden">
-                <div className="h-full transition-all duration-150" style={{ width: `${oxygen}%`, background: oxygen > 30 ? 'linear-gradient(90deg,#22ddff,#22ff99)' : '#ff4466', boxShadow: oxygen <= 30 ? '0 0 10px #ff4466' : 'none' }} />
-              </div>
-              <div className="text-[10px] text-white/60 mt-0.5 tabular-nums">{oxygen.toFixed(0)} / {MAX_OXYGEN}</div>
+          {/* Crosshair + hitmarker */}
+          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+            <div className="relative" style={{ width: 72, height: 72 }}>
+              <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[3px] h-[3px] bg-stone-100" style={{opacity: hud.ads ? 0 : 0.9}} />
+              <div className="absolute left-1/2 w-[2px] h-[10px] bg-stone-100/90" style={{ top: `calc(50% - ${hud.spread + 10}px)` }} />
+              <div className="absolute left-1/2 w-[2px] h-[10px] bg-stone-100/90" style={{ bottom: `calc(50% - ${hud.spread + 10}px)` }} />
+              <div className="absolute top-1/2 h-[2px] w-[10px] bg-stone-100/90" style={{ left: `calc(50% - ${hud.spread + 10}px)` }} />
+              <div className="absolute top-1/2 h-[2px] w-[10px] bg-stone-100/90" style={{ right: `calc(50% - ${hud.spread + 10}px)` }} />
+              {hitVisible && (
+                <div className="absolute inset-0" style={{ opacity: Math.max(0, 1 - hud.hitAge / 200), transform: `scale(${hud.hitKind === 'headshot' ? 1.25 : 1})` }}>
+                  {[45, 135, 225, 315].map((r) => (
+                    <div key={r} className="absolute left-1/2 top-1/2 w-[10px] h-[2px]" style={{ background: hitColor, transform: `translate(-50%,-50%) rotate(${r}deg) translateX(13px)` }} />
+                  ))}
+                </div>
+              )}
             </div>
-            <div className="bg-black/60 backdrop-blur-md border border-white/10 rounded-xl px-3 py-2 flex items-center gap-2 w-56">
-              <Zap className="w-4 h-4 text-yellow-300" />
-              <div className="text-sm font-bold tabular-nums">{ammo}</div>
-              <div className="text-[10px] text-white/60 uppercase tracking-wider">Blaster</div>
-              <div className="ml-auto text-[10px] text-white/50">{isMobile ? 'tap FIRE' : 'F / click'}</div>
-            </div>
-            {!isMobile && (
-              <div className="bg-black/40 backdrop-blur-md border border-white/10 rounded-xl px-3 py-1.5 text-[10px] text-white/70">
-                <span className="text-white">WASD</span> move · <span className="text-white">Space</span> jump · <span className="text-white">F</span> shoot · <span className="text-white">Drag</span> camera
+            {killVisible && (
+              <div className="absolute left-1/2 top-[54%] -translate-x-1/2 text-center pointer-events-none" style={{ opacity: Math.max(0, 1 - hud.killAge / 750) }}>
+                <div className="text-amber-400 font-black tracking-widest text-sm">+{lastScore}</div>
+                <div className="text-[10px] text-stone-300 uppercase tracking-[0.25em]">Confirmed</div>
               </div>
             )}
           </div>
 
-          {/* Crosshair */}
-          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="w-3 h-3 rounded-full border border-cyan-300/70" style={{ filter: 'drop-shadow(0 0 4px #67e8f9)' }} />
+          {/* Bottom-left: oxygen / jet / dash */}
+          <div className="absolute bottom-3 left-3 flex flex-col gap-2 pointer-events-none w-44 sm:w-56">
+            <div className="hud-panel bg-black/55 backdrop-blur-md border-l-2 px-3 py-2" style={{ borderColor: oxygen > 30 ? '#53c8ae' : '#e05236' }}>
+              <div className="flex items-center justify-between text-[10px] uppercase tracking-wider mb-1">
+                <span className="flex items-center gap-1.5 text-teal-200"><Wind className="w-3.5 h-3.5" /> Oxygen</span>
+                <span className="tabular-nums text-stone-300">{oxygen.toFixed(0)}</span>
+              </div>
+              <div className="h-2 bg-white/10" style={{ clipPath: 'polygon(0 0,100% 0,calc(100% - 5px) 100%,0 100%)' }}>
+                <div className={`h-full transition-all duration-150 ${oxygen <= 30 ? 'animate-pulse' : ''}`} style={{ width: `${oxygen}%`, background: oxygen > 30 ? '#53c8ae' : '#e05236' }} />
+              </div>
+              <div className="flex items-center gap-2 mt-2">
+                <span className="text-[9px] uppercase tracking-wider text-stone-400 w-8">Jet</span>
+                <div className="flex-1 h-1 bg-white/10">
+                  <div className="h-full" style={{ width: `${hud.fuel * 100}%`, background: '#9fd0ff' }} />
+                </div>
+                <span className={`text-[9px] uppercase tracking-wider ${hud.dashCd <= 0 ? 'text-amber-400' : 'text-stone-500'}`}>Dash {hud.dashCd <= 0 ? 'Ready' : ''}</span>
+              </div>
+            </div>
+            {!isMobile && (
+              <div className="bg-black/45 backdrop-blur-md px-3 py-1.5 text-[10px] text-stone-400 hud-panel">
+                <span className="text-stone-100">WASD</span> move · <span className="text-stone-100">Shift</span> sprint · <span className="text-stone-100">C</span> slide · <span className="text-stone-100">Space</span> jump / hold jet · <span className="text-stone-100">RMB</span> aim · <span className="text-stone-100">R</span> reload
+              </div>
+            )}
           </div>
 
-          {isMobile && <MobileControls mobileInput={mobileInput} cameraAngle={cameraAngle} onFire={fireBullet} />}
+          {/* Bottom-right: ammo */}
+          <div className="absolute bottom-3 right-3 pointer-events-none">
+            <div className="hud-panel bg-black/55 backdrop-blur-md border-r-2 border-amber-500 px-4 py-2 text-right">
+              <div className="flex items-baseline justify-end gap-2">
+                <span className={`text-4xl font-black tabular-nums leading-none ${mag === 0 ? 'text-red-400' : 'text-stone-50'}`}>{mag}</span>
+                <span className="text-stone-400 tabular-nums text-sm">/ {reserve}</span>
+              </div>
+              <div className="text-[10px] uppercase tracking-[0.2em] text-stone-400 mt-1">
+                {reloading ? <span className="text-amber-400 animate-pulse">Reloading</span> : mag === 0 ? <span className="text-red-400">{isMobile ? 'Tap FIRE to reload' : 'Press R — Reload'}</span> : 'Pulse Rifle'}
+              </div>
+            </div>
+          </div>
 
-          {/* Damage vignette */}
-          <div className="absolute inset-0 pointer-events-none transition-opacity duration-300" style={{ opacity: oxygen <= 30 ? 0.5 : 0, boxShadow: 'inset 0 0 120px 60px rgba(255,40,80,0.45)' }} />
+          {/* Score */}
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 pointer-events-none hidden sm:block">
+            <div className="text-[10px] uppercase tracking-[0.25em] text-stone-500 text-center">Score</div>
+            <div className="text-lg font-bold tabular-nums text-stone-100 text-center leading-none">{score}</div>
+          </div>
+
+          {isMobile && (
+            <MobileControls
+              mobileInput={mobileInput}
+              cameraAngle={cameraAngle}
+              onFireHold={(held) => { triggerHeldRef.current = held; if (held) fireBullet() }}
+              onAds={(ads) => { combatRef.current.ads = ads }}
+            />
+          )}
+
+          {/* Damage / low-oxygen vignette */}
+          <div className="absolute inset-0 pointer-events-none transition-opacity duration-200" style={{ opacity: damageFlash ? 0.85 : oxygen <= 30 ? 0.45 : 0, boxShadow: 'inset 0 0 130px 55px rgba(200,40,30,0.5)' }} />
         </>
       )}
 
-      {/* Settings Modal */}
+      {/* Settings */}
       {settingsOpen && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm" onClick={() => setSettingsOpen(false)}>
-          <div className="bg-zinc-900 border border-white/15 rounded-2xl p-6 w-[90%] max-w-sm" onClick={(e) => e.stopPropagation()}>
+          <div className="bg-[#141311] border border-white/15 hud-panel p-6 w-[92%] max-w-sm" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center mb-5">
-              <h2 className="text-xl font-bold flex items-center gap-2"><Settings className="w-5 h-5" /> Settings</h2>
-              <button onClick={() => setSettingsOpen(false)} className="text-white/60 hover:text-white"><X className="w-5 h-5" /></button>
+              <h2 className="text-lg font-bold flex items-center gap-2 uppercase tracking-wider"><Settings className="w-5 h-5" /> Settings</h2>
+              <button onClick={() => setSettingsOpen(false)} className="text-stone-400 hover:text-white" aria-label="Close"><X className="w-5 h-5" /></button>
             </div>
             <div className="space-y-5">
               <div>
-                <div className="flex items-center justify-between text-sm mb-2"><span className="flex items-center gap-2 text-white/80"><Volume2 className="w-4 h-4" /> SFX Volume</span><span className="tabular-nums text-white/60">{Math.round(volume * 100)}%</span></div>
-                <input type="range" min="0" max="100" value={volume * 100} onChange={(e) => setVolumeState(Number(e.target.value) / 100)} className="w-full accent-cyan-400" />
+                <div className="flex items-center justify-between text-sm mb-2"><span className="flex items-center gap-2 text-stone-300"><Volume2 className="w-4 h-4" /> SFX Volume</span><span className="tabular-nums text-stone-500">{Math.round(volume * 100)}%</span></div>
+                <input type="range" min="0" max="100" value={volume * 100} onChange={(e) => setVolumeState(Number(e.target.value) / 100)} className="w-full accent-amber-500" />
               </div>
               <div>
-                <div className="flex items-center justify-between text-sm mb-2"><span className="flex items-center gap-2 text-white/80"><Mouse className="w-4 h-4" /> Mouse Sensitivity</span><span className="tabular-nums text-white/60">{(mouseSens * 1000).toFixed(1)}</span></div>
-                <input type="range" min="2" max="15" step="0.5" value={mouseSens * 1000} onChange={(e) => setMouseSens(Number(e.target.value) / 1000)} className="w-full accent-cyan-400" />
+                <div className="flex items-center justify-between text-sm mb-2"><span className="flex items-center gap-2 text-stone-300"><Mouse className="w-4 h-4" /> Mouse Sensitivity</span><span className="tabular-nums text-stone-500">{(mouseSens * 1000).toFixed(1)}</span></div>
+                <input type="range" min="2" max="15" step="0.5" value={mouseSens * 1000} onChange={(e) => setMouseSens(Number(e.target.value) / 1000)} className="w-full accent-amber-500" />
               </div>
-              <button onClick={resetProgress} className="w-full px-4 py-2.5 rounded-xl bg-red-500/20 border border-red-500/40 text-red-200 hover:bg-red-500/30 text-sm font-semibold">Reset Map Progress</button>
-              <button onClick={() => { setSettingsOpen(false); setScreen('start') }} className="w-full px-4 py-2.5 rounded-xl bg-white/10 border border-white/20 text-white hover:bg-white/15 text-sm font-semibold">Back to Map Select</button>
+              <div>
+                <div className="flex items-center gap-2 text-sm mb-2 text-stone-300"><Gauge className="w-4 h-4" /> Graphics Quality</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[['auto', 'Auto'], ['ultra', 'Ultra'], ['performance', 'Lite']].map(([v, label]) => (
+                    <button key={v} onClick={() => setQuality(v)} className={`py-2 text-xs font-semibold uppercase tracking-wider border ${quality === v ? 'bg-amber-500 text-black border-amber-500' : 'bg-white/5 text-stone-300 border-white/15 hover:bg-white/10'}`}>{label}</button>
+                  ))}
+                </div>
+              </div>
+              <button onClick={() => setReduceShake((r) => !r)} className="w-full flex items-center justify-between px-3 py-2.5 bg-white/5 border border-white/15 text-sm">
+                <span className="text-stone-300">Reduced camera shake</span>
+                <span className={`w-9 h-5 relative hud-chip ${reduceShake ? 'bg-amber-500' : 'bg-white/15'}`}>
+                  <span className="absolute top-0.5 w-4 h-4 bg-stone-100 transition-all" style={{ left: reduceShake ? 18 : 2 }} />
+                </span>
+              </button>
+              <button onClick={resetProgress} className="w-full px-4 py-2.5 bg-red-500/15 border border-red-500/40 text-red-200 hover:bg-red-500/25 text-sm font-semibold">Reset Map Progress</button>
+              <button onClick={() => { setSettingsOpen(false); setScreen('start') }} className="w-full px-4 py-2.5 bg-white/10 border border-white/20 text-white hover:bg-white/15 text-sm font-semibold">Back to Map Select</button>
             </div>
           </div>
         </div>
       )}
 
       {screen === 'start' && (
-        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-black/80 via-black/60 to-black/80 backdrop-blur-sm overflow-y-auto">
-          <div className="text-center px-6 max-w-2xl py-10">
-            <div className="inline-flex items-center justify-center w-20 h-20 rounded-2xl bg-gradient-to-br from-cyan-400 to-blue-600 mb-6 shadow-2xl shadow-cyan-500/40">
-              <Rocket className="w-10 h-10 text-white" />
-            </div>
-            <h1 className="text-5xl md:text-6xl font-bold tracking-tight mb-3 bg-gradient-to-r from-white via-cyan-200 to-blue-300 bg-clip-text text-transparent">Lost in Space</h1>
-            <p className="text-white/70 mb-8 text-base md:text-lg">Survive 3 maps. Manage your oxygen. Fight aliens. Escape.</p>
-            <div className="grid sm:grid-cols-3 gap-3 mb-6">
+        <div className="absolute inset-0 bg-black/35 overflow-y-auto">
+          <div className="min-h-full flex flex-col justify-end max-w-3xl px-5 sm:px-8 pb-8 pt-16">
+            <button onClick={() => setSettingsOpen(true)} className="absolute top-4 right-4 bg-black/55 backdrop-blur-md px-3 py-2.5 border border-white/15 hover:bg-white/10 flex items-center gap-2 text-xs uppercase tracking-wider" aria-label="Settings">
+              <Settings className="w-4 h-4" /> Settings
+            </button>
+            <div className="text-[11px] tracking-[0.3em] uppercase text-amber-400/90 mb-2">Sector 7G — Signal Lost</div>
+            <h1 className="text-5xl sm:text-7xl font-black uppercase tracking-tight leading-[0.95] text-stone-50" style={{ textShadow: '0 4px 30px rgba(0,0,0,0.8)' }}>Lost in Space</h1>
+            <p className="text-stone-300 mt-3 mb-6 max-w-xl text-sm sm:text-base" style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9)' }}>
+              Crash-landed. Salvage your ship across three hostile sectors, manage oxygen, and fight crawlers, drones, spitters, brutes — and the Overlord waiting in the ruins.
+            </p>
+            <div className="grid sm:grid-cols-3 gap-2.5 mb-4">
               {MAP_ORDER.map((id, idx) => {
                 const m = MAPS[id]
                 const isUnlocked = !!unlocked[id]
                 return (
                   <button key={id} disabled={!isUnlocked} onClick={() => isUnlocked && startGame(id)}
-                    className={`text-left rounded-xl border p-4 transition-all ${isUnlocked ? 'bg-white/5 border-white/15 hover:bg-white/10 hover:scale-[1.02]' : 'bg-white/[0.02] border-white/5 opacity-50 cursor-not-allowed'}`}>
-                    <div className="text-[10px] text-cyan-300 uppercase tracking-wider mb-1">Map {idx + 1}{!isUnlocked && ' · Locked'}</div>
-                    <div className="text-lg font-bold mb-1">{m.name}</div>
-                    <div className="text-xs text-white/60">{m.objective}</div>
+                    className={`text-left hud-panel border p-4 transition-all duration-150 ${isUnlocked ? 'bg-black/60 backdrop-blur-md border-white/20 hover:border-amber-500/70 hover:bg-black/75 hover:-translate-y-0.5' : 'bg-black/40 border-white/5 opacity-45 cursor-not-allowed'}`}>
+                    <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.2em] mb-1.5">
+                      <span className="text-stone-400">Sector {idx + 1}</span>
+                      {!isUnlocked ? <span className="flex items-center gap-1 text-stone-500"><Lock className="w-3 h-3" /> Locked</span> : <span className="text-amber-400">Deploy</span>}
+                    </div>
+                    <div className="text-lg font-bold text-stone-50">{m.name}</div>
+                    <div className="text-xs text-stone-400 mt-0.5">{m.objective}</div>
+                    <div className="text-[10px] uppercase tracking-wider text-teal-200/70 mt-2">{rosterLabel(m.enemies)}{m.boss ? ' · boss' : ''}</div>
                   </button>
                 )
               })}
             </div>
-            <div className="text-xs text-white/50 grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <div className="bg-white/5 rounded-lg p-2"><Move className="w-3 h-3 inline mr-1" />WASD move</div>
-              <div className="bg-white/5 rounded-lg p-2"><ArrowUp className="w-3 h-3 inline mr-1" />Space jump</div>
-              <div className="bg-white/5 rounded-lg p-2"><Target className="w-3 h-3 inline mr-1" />F shoot</div>
-              <div className="bg-white/5 rounded-lg p-2"><Wind className="w-3 h-3 inline mr-1" />Watch O₂</div>
+            <div className="flex flex-wrap gap-1.5 text-[11px] text-stone-300">
+              {[
+                <span key="1" className="bg-black/55 backdrop-blur px-2.5 py-1.5 border border-white/10 flex items-center gap-1.5"><Move className="w-3.5 h-3.5" /> WASD Move</span>,
+                <span key="2" className="bg-black/55 backdrop-blur px-2.5 py-1.5 border border-white/10 flex items-center gap-1.5"><ArrowUp className="w-3.5 h-3.5" /> Shift Sprint · C Slide</span>,
+                <span key="3" className="bg-black/55 backdrop-blur px-2.5 py-1.5 border border-white/10 flex items-center gap-1.5"><Rocket className="w-3.5 h-3.5" /> Space Jump · Hold = Jetpack</span>,
+                <span key="4" className="bg-black/55 backdrop-blur px-2.5 py-1.5 border border-white/10 flex items-center gap-1.5"><Crosshair className="w-3.5 h-3.5" /> RMB Aim · F / Click Fire</span>,
+                <span key="5" className="bg-black/55 backdrop-blur px-2.5 py-1.5 border border-white/10 flex items-center gap-1.5"><Zap className="w-3.5 h-3.5" /> R Reload · Watch O₂</span>,
+              ]}
             </div>
+            <div className="text-[10px] tracking-[0.25em] uppercase text-stone-500 mt-4">v2.0 Professional Upgrade — WebGL</div>
           </div>
         </div>
       )}
 
       {screen === 'dead' && (
-        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-red-950/80 via-black/70 to-black/80 backdrop-blur-sm">
+        <div className="absolute inset-0 flex items-center justify-center bg-black/70 backdrop-blur-sm">
           <div className="text-center px-6 max-w-md">
-            <div className="text-7xl mb-4">💀</div>
-            <h1 className="text-5xl font-bold mb-3 text-red-300">Game Over</h1>
-            <p className="text-white/70 mb-6">{oxygen <= 0 ? 'Your oxygen ran out…' : 'You were killed by an alien.'}</p>
+            <Skull className="w-16 h-16 mx-auto mb-4 text-red-400" />
+            <h1 className="text-5xl font-black uppercase mb-3 text-red-300">Game Over</h1>
+            <p className="text-stone-300 mb-6">{oxygen <= 0 ? 'Your oxygen ran out…' : 'You were killed by an alien.'}</p>
+            <div className="text-[10px] uppercase tracking-[0.25em] text-stone-500 mb-5">Score {score}</div>
             <div className="flex gap-2 justify-center flex-wrap">
-              <button onClick={respawn} className="px-6 py-3 rounded-xl bg-cyan-400 text-black font-bold hover:bg-cyan-300 flex items-center gap-2"><RotateCcw className="w-4 h-4" />Respawn at Checkpoint</button>
-              <button onClick={() => setScreen('start')} className="px-6 py-3 rounded-xl bg-white/10 border border-white/20 text-white font-bold hover:bg-white/20">Map Select</button>
+              <button onClick={respawn} className="px-6 py-3 bg-amber-500 hover:bg-amber-400 text-black font-bold flex items-center gap-2"><RotateCcw className="w-4 h-4" />Respawn at Checkpoint</button>
+              <button onClick={() => setScreen('start')} className="px-6 py-3 bg-white/10 border border-white/20 text-white font-bold hover:bg-white/20">Map Select</button>
             </div>
           </div>
         </div>
       )}
 
       {screen === 'win' && (
-        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-b from-yellow-900/40 via-black/70 to-black/80 backdrop-blur-sm">
+        <div className="absolute inset-0 flex items-center justify-center bg-black/65 backdrop-blur-sm">
           <div className="text-center px-6 max-w-md">
-            <div className="text-7xl mb-4 animate-bounce">🚀</div>
-            <h1 className="text-5xl md:text-6xl font-bold tracking-tight mb-3 bg-gradient-to-r from-yellow-200 via-orange-300 to-pink-300 bg-clip-text text-transparent">You Escaped!</h1>
-            <p className="text-white/70 mb-8">Three maps cleared. The galaxy awaits your next adventure.</p>
-            <button onClick={() => setScreen('start')} className="px-8 py-3.5 rounded-xl bg-gradient-to-r from-yellow-300 to-orange-400 text-black font-bold text-lg hover:scale-105">Play Again</button>
+            <Rocket className="w-16 h-16 mx-auto mb-4 text-amber-400" />
+            <h1 className="text-5xl font-black uppercase mb-3 text-amber-200">You Escaped!</h1>
+            <p className="text-stone-300 mb-3">Three sectors cleared. The Overlord is dead and the ship is away.</p>
+            <div className="text-[10px] uppercase tracking-[0.25em] text-stone-400 mb-6">Final score — {score}</div>
+            <button onClick={() => setScreen('start')} className="px-8 py-3.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-lg">Play Again</button>
           </div>
         </div>
       )}
@@ -495,7 +828,7 @@ export default function Page() {
 
 function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
   const tick = useRef(0)
-  useFrame((state, delta) => {
+  useFrame((_, delta) => {
     tick.current += delta
     if (tick.current < 0.06) return
     tick.current = 0
@@ -505,16 +838,16 @@ function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
     const targets = []
     if (m.parts) m.parts.forEach((pt) => { if (!mapState.collected[pt.id]) targets.push({ pos: pt.pos }) })
     if (m.energyCore && !mapState.energyFound) targets.push({ pos: m.energyCore.pos })
-    // If objective done, point at portal
     let objDone = false
     if (mapId === 'crash_site' || mapId === 'space_ruins') objDone = Object.keys(mapState.collected).length >= 3
     if (mapId === 'alien_cave') objDone = mapState.energyFound
     if (objDone) targets.push({ pos: m.portal.pos })
-    let nearest = null, bestDist = Infinity
+    let nearest = null
     for (const t of targets) {
       const dx = t.pos[0] - p.x, dz = t.pos[2] - p.z
       const d = Math.hypot(dx, dz)
-      if (d < bestDist) { bestDist = d; nearest = { dx, dz, d } }
+      if (d < 0.01) continue
+      if (!nearest || d < nearest.d) nearest = { dx, dz, d }
     }
     const arrow = typeof document !== 'undefined' ? document.getElementById('compass-arrow') : null
     const dist = typeof document !== 'undefined' ? document.getElementById('compass-dist') : null
@@ -530,12 +863,14 @@ function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
   return null
 }
 
-function MobileControls({ mobileInput, cameraAngle, onFire }) {
+function MobileControls({ mobileInput, cameraAngle, onFireHold, onAds }) {
   const stickRef = useRef(null)
   const knobRef = useRef(null)
   const activeId = useRef(null)
   const camActiveId = useRef(null)
   const camLastX = useRef(0)
+  const [adsOn, setAdsOn] = useState(false)
+
   const handleStart = (e) => { const t = e.changedTouches[0]; activeId.current = t.identifier; updateStick(t.clientX, t.clientY) }
   const handleMove = (e) => {
     for (const t of e.changedTouches) {
@@ -561,18 +896,25 @@ function MobileControls({ mobileInput, cameraAngle, onFire }) {
     mobileInput.current.x = dx / max; mobileInput.current.y = dy / max
   }
   const camTouchStart = (e) => { const t = e.changedTouches[0]; camActiveId.current = t.identifier; camLastX.current = t.clientX }
+  const btn = "w-14 h-14 hud-chip bg-black/50 border border-white/25 backdrop-blur-md text-white font-bold text-[10px] uppercase tracking-wider active:bg-amber-500/60 touch-none flex items-center justify-center"
+
   return (
     <>
       <div ref={stickRef} onTouchStart={handleStart} onTouchMove={handleMove} onTouchEnd={handleEnd} onTouchCancel={handleEnd}
-        className="absolute bottom-6 left-6 w-28 h-28 rounded-full bg-white/5 border border-white/20 backdrop-blur-md touch-none flex items-center justify-center">
-        <div ref={knobRef} className="w-12 h-12 rounded-full bg-white/30 border border-white/40 transition-transform" />
+        className="absolute bottom-44 left-4 w-28 h-28 rounded-full bg-white/5 border border-white/25 backdrop-blur-md touch-none flex items-center justify-center">
+        <div ref={knobRef} className="w-12 h-12 rounded-full bg-white/30 border border-white/40" />
       </div>
-      <button onTouchStart={(e) => { e.preventDefault(); mobileInput.current.jump = true }}
-        className="absolute bottom-12 right-6 w-16 h-16 rounded-full bg-cyan-400/30 border-2 border-cyan-300/60 backdrop-blur-md text-white font-bold text-xs active:bg-cyan-400/50 touch-none">JUMP</button>
-      <button onTouchStart={(e) => { e.preventDefault(); onFire() }}
-        className="absolute bottom-32 right-6 w-16 h-16 rounded-full bg-yellow-400/30 border-2 border-yellow-300/60 backdrop-blur-md text-white font-bold text-xs active:bg-yellow-400/50 touch-none">FIRE</button>
+      <div className="absolute bottom-40 right-4 flex flex-col items-end gap-2.5">
+        <button onTouchStart={(e) => { e.preventDefault(); const v = !adsOn; setAdsOn(v); onAds(v) }} className={`${btn} ${adsOn ? 'bg-amber-500/70 border-amber-300' : ''}`}>Aim</button>
+        <button onTouchStart={(e) => { e.preventDefault(); onFireHold(true) }} onTouchEnd={() => onFireHold(false)} onTouchCancel={() => onFireHold(false)} className={`${btn} w-16 h-16 border-red-300/60 active:bg-red-500/60`}>Fire</button>
+        <div className="flex gap-2.5">
+          <button onTouchStart={(e) => { e.preventDefault(); mobileInput.current.dash = true }} className={btn}>Dash</button>
+          <button onTouchStart={(e) => { e.preventDefault(); mobileInput.current.jet = true }} onTouchEnd={() => { mobileInput.current.jet = false }} onTouchCancel={() => { mobileInput.current.jet = false }} className={btn}>Jet</button>
+          <button onTouchStart={(e) => { e.preventDefault(); mobileInput.current.jump = true }} onTouchEnd={() => { mobileInput.current.jump = false }} onTouchCancel={() => { mobileInput.current.jump = false }} className={btn}>Jump</button>
+        </div>
+      </div>
       <div onTouchStart={camTouchStart} onTouchMove={handleMove} onTouchEnd={handleEnd} onTouchCancel={handleEnd}
-        className="absolute top-24 right-0 bottom-52 w-1/2 touch-none" />
+        className="absolute top-24 right-0 bottom-56 w-1/2 touch-none" />
     </>
   )
 }

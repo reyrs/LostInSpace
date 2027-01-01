@@ -1,66 +1,82 @@
-# Lost in Space: A 3D Adventure Game
+# Lost in Space — 3D Survival Adventure
 
-Lost in Space is a 3D adventure game built with Next.js and React, leveraging `@react-three/fiber` for immersive 3D rendering. Players navigate through various space-themed maps, manage oxygen levels, collect essential spaceship parts, fight alien enemies, and ultimately aim to repair their broken ship and escape.
+A web 3D survival adventure built with Next.js and React Three Fiber. Crash-landed
+on a hostile sector, you salvage spaceship parts across three maps, manage your
+oxygen, fight alien wildlife and machines, and escape — if the Overlord lets you.
 
-## Features
+**Play:** https://lost-in-space-pi.vercel.app
 
-*   **Immersive 3D Environment**: Explore beautifully crafted 3D maps with dynamic lighting and atmospheric effects.
-*   **Survival Mechanics**: Keep an eye on your oxygen levels! Refill at oxygen stations and avoid hazards to survive.
-*   **Exploration and Collection**: Discover and collect crucial spaceship parts, energy cores, and other pickups (ammo, health) scattered across different planets.
-*   **Combat System**: Engage in battles with alien enemies, including challenging boss encounters.
-*   **Progressive Levels**: Traverse through multiple unique maps, each with distinct objectives and environmental challenges.
-*   **Checkpoint System**: Save your progress at various checkpoints to avoid losing too much ground.
-*   **Dynamic Sound Effects**: Enjoy a range of synthesized sound effects for actions like jumping, landing, collecting, and combat.
-*   **Customizable Settings**: Adjust sound volume and mouse sensitivity to tailor your gameplay experience.
+## What's new in v2.0 (Professional Upgrade)
 
-## Gameplay
+- **Realistic PBR look** — procedural stone/metal/planet textures generated on canvas
+  (no external assets), ACES tone mapping, soft shadows, a locally generated
+  environment map, bloom + vignette post-processing, sky dome, gas giant with rings,
+  and dust drifting through every sector.
+- **Three distinct biomes** — a rusty crash site with debris field, an enclosed alien
+  cave with stalactites and mineral crystals, sandstone ruins with broken pillars,
+  arches and obelisks. Floating rock islands with tapered undersides replace the old slabs.
+- **CoD-style combat** — aim down sights (right mouse) with over-shoulder camera and
+  tightened spread, sprint with FOV kick, combat slide, jetpack boost with fuel gauge,
+  30-round pulse rifle with recoil, muzzle flash, tracers, reloads, hitmarkers
+  (white / amber headshot / clang on armor), kill confirmations and score popups.
+- **Four enemy variants + a three-phase boss:**
+  - **Crawler** — quadruped rusher that lunges at you.
+  - **Wasp** — hovering gun-drone that strafes and fires bolts.
+  - **Spitter** — artillery creature lobbing arcing acid globules.
+  - **Brute** — armored heavy; frontal armor deflects damage, slam attacks hurt.
+  - **Alien Overlord (boss)** — shoulder cannons, telegraphed charge dashes, slams,
+    burst fire, and a radial barrage when enraged below 33% HP.
+- **Layered procedural audio** — gunshots, footsteps, reload foley, hitmarker ticks,
+  explosions, jetpack loop and boss roars synthesized through a compressor + generated
+  convolution reverb. No audio files.
+- **Rebuilt astronaut** — articulated rig with named joints, gold visor, chest plate,
+  twin-tank backpack with jet flames, helmet spotlight, and a detailed pulse rifle.
+- **Game feel** — coyote time, jump buffering, landing squash, camera shake/dip,
+  sprint/ADS FOV changes, magnet pickups, pooled particles for every explosion.
+- **Performance settings** — Auto / Ultra / Lite quality (resolution scaling + effects),
+  reduced-shake toggle, and an adaptive default that keeps mobile playable.
 
-Players start at a crash site, tasked with collecting spaceship parts to repair their vessel. The journey involves exploring alien caves, ancient space ruins, and overcoming obstacles and enemies. Each map presents a new objective, from finding an energy core to defeating an alien overlord, all while managing vital oxygen resources.
+## Maps & objectives
 
-### Maps & Objectives
+1. **Crash Site** — Collect 3 spaceship parts. Watch for crawlers and a wasp drone.
+2. **Alien Cave** — Recover the Energy Core from the crystal caverns.
+3. **Space Ruins** — Gather 3 parts, defeat the Alien Overlord, and escape by ship.
 
-1.  **Crash Site**: Collect 3 spaceship parts to begin repairs.
-2.  **Alien Cave**: Locate and acquire the mysterious Energy Core.
-3.  **Space Ruins**: Gather additional parts and defeat the Boss to fully repair the spaceship and escape through the portal.
+Oxygen drains constantly and on every hit. Refill at oxygen stations, grab ammo and
+health cases, and activate checkpoints so respawns stay close.
 
-### Controls
+## Controls
 
-*   **Movement**: `WASD` or Arrow Keys
-*   **Jump**: `Spacebar`
-*   **Shoot**: `F` or Mouse Click
-*   **Camera Rotation**: Mouse Drag (Desktop) or Touch Controls (Mobile)
-*   **Settings Menu**: `Escape` key
+| Action | Desktop | Mobile |
+| --- | --- | --- |
+| Move | `WASD` / arrows | Left stick |
+| Sprint | `Shift` | — |
+| Combat slide / dash | `C` | Dash button |
+| Jump | `Space` | Jump button |
+| Jetpack (hold in air) | Hold `Space` | Hold Jet |
+| Fire (hold) | `F` / Left mouse | Fire button |
+| Aim down sights | Hold right mouse | Aim toggle |
+| Reload | `R` | Automatic on empty |
+| Camera | Drag mouse / `Q` `E` | Drag right side |
+| Settings | `Esc` | Settings button |
 
-## Technical Details
+## Tech stack
 
-The game is built using:
+- **Next.js 14** + React 18 (App Router)
+- **Three.js 0.169**, **@react-three/fiber 8**, **@react-three/drei 9**
+- **@react-three/postprocessing 2** (bloom, vignette)
+- Tailwind CSS, Lucide icons, Web Audio API
 
-*   **Next.js**: A React framework for production.
-*   **React**: For building the user interface.
-*   **@react-three/fiber**: A React renderer for Three.js, enabling declarative 3D scenes.
-*   **@react-three/drei**: A collection of useful helpers and abstractions for `@react-three/fiber`.
-*   **Web Audio API**: For real-time sound effect synthesis.
+All textures, models (built from articulated geometry) and sounds are generated
+procedurally at runtime — the game ships with zero binary assets.
 
-## Installation and Setup
+## Run locally
 
-To run this project locally, follow these steps:
+```bash
+yarn install
+yarn dev        # http://localhost:3000
+yarn build      # production build
+yarn start
+```
 
-1.  **Clone the repository:**
-    ```bash
-    git clone [repository-url]
-    cd lost-in-space-source
-    ```
-2.  **Install dependencies:**
-    ```bash
-    npm install
-    # or yarn install
-    ```
-3.  **Run the development server:**
-    ```bash
-    npm run dev
-    # or yarn dev
-    ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-
+Deployed on Vercel; pushing to `main` triggers a production deploy.

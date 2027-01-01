@@ -9,6 +9,7 @@ let comp = null
 let noiseBuf = null
 let masterVol = 0.7
 let jetNodes = null
+let ultNodes = null
 
 function ensure() {
   if (typeof window === 'undefined') return null
@@ -192,6 +193,53 @@ export const sfx = {
   },
   explosion: (big = false) => explosionSound(big),
   slam: () => explosionSound(false),
+  ultCharge: () => {
+    tone({ f: 58, f1: 430, dur: 0.9, type: 'sawtooth', vol: 0.1, verb: 0.25 })
+    tone({ f: 46, f1: 98, dur: 0.9, vol: 0.2 })
+    noise({ dur: 0.9, vol: 0.11, filter: 'bandpass', f: 300, f1: 3400, q: 1.6 })
+    noise({ dur: 0.25, vol: 0.05, filter: 'highpass', f: 5000, at: 0.68 })
+    tone({ f: 2600, dur: 0.14, vol: 0.1, at: 0.78, verb: 0.3 })
+  },
+  ultBeamStart: () => {
+    explosionSound(true)
+    tone({ f: 1400, f1: 90, dur: 0.5, type: 'sawtooth', vol: 0.18, verb: 0.3 })
+    noise({ dur: 0.3, vol: 0.18, filter: 'highpass', f: 4200, f1: 900 })
+  },
+  ultReady: () => {
+    tone({ f: 1568, dur: 0.18, vol: 0.1, verb: 0.3 })
+    tone({ f: 2349, dur: 0.28, vol: 0.09, at: 0.09, verb: 0.3 })
+  },
+  ultBeam: (on) => {
+    if (!ensure()) return
+    if (on) {
+      if (ultNodes) return
+      const t = ctx.currentTime
+      const src = ctx.createBufferSource()
+      src.buffer = noiseBuf; src.loop = true; src.playbackRate.value = 0.9
+      const bp = ctx.createBiquadFilter()
+      bp.type = 'bandpass'; bp.frequency.value = 620; bp.Q.value = 0.55
+      const g = ctx.createGain()
+      g.gain.setValueAtTime(0, t)
+      g.gain.linearRampToValueAtTime(0.5, t + 0.12)
+      src.connect(bp).connect(g)
+      connectOut(g, 0.3)
+      const o1 = ctx.createOscillator(); o1.type = 'sawtooth'; o1.frequency.value = 54
+      const o2 = ctx.createOscillator(); o2.type = 'sawtooth'; o2.frequency.value = 57.5
+      const og = ctx.createGain(); og.gain.setValueAtTime(0, t); og.gain.linearRampToValueAtTime(0.14, t + 0.12)
+      o1.connect(og); o2.connect(og); og.connect(master)
+      src.start(); o1.start(); o2.start()
+      ultNodes = { src, o1, o2, g, og }
+    } else if (ultNodes) {
+      const n = ultNodes
+      ultNodes = null
+      const t = ctx.currentTime
+      n.g.gain.setTargetAtTime(0, t, 0.08)
+      n.og.gain.setTargetAtTime(0, t, 0.08)
+      setTimeout(() => {
+        try { n.src.stop(); n.o1.stop(); n.o2.stop(); n.g.disconnect(); n.og.disconnect() } catch {}
+      }, 400)
+    }
+  },
   charge: () => {
     tone({ f: 58, f1: 230, dur: 0.7, type: 'sawtooth', vol: 0.16, verb: 0.25 })
     noise({ dur: 0.65, vol: 0.05, filter: 'highpass', f: 800, f1: 5000 })

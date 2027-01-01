@@ -121,7 +121,9 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
     if (ix !== 0 || iz !== 0) {
       move.addScaledVector(camDir, -iz).addScaledVector(right, ix).normalize()
     }
-    const speed = WALK_SPEED * (ads ? ADS_MULT : sprinting ? SPRINT_MULT : 1)
+    const ultPhase = combat.ult?.phase
+    const ultSlow = ultPhase === 'charge' ? 0.35 : ultPhase === 'fire' ? 0.55 : 1
+    const speed = WALK_SPEED * (ads ? ADS_MULT : sprinting ? SPRINT_MULT : 1) * ultSlow
     const desired = move.clone().multiplyScalar(speed)
 
     // --- dash / slide ------------------------------------------------------
@@ -275,7 +277,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
     if (headRef.current) headRef.current.rotation.x = ads ? -0.06 + aimPitchSin * 0.3 : 0.04
     if (legLRef.current) legLRef.current.rotation.x = sliding ? 0.9 : swing * 0.75
     if (legRRef.current) legRRef.current.rotation.x = sliding ? -0.25 : -swing * 0.75
-    if (armRRef.current) armRRef.current.rotation.x = (ads ? -1.42 : -1.08) + aimPitchSin * (aiming ? 0.55 : 0.12)
+    if (armRRef.current) armRRef.current.rotation.x = (ads ? -1.42 : -1.08) + aimPitchSin * (aiming ? 0.55 : 0.12) - (ultPhase === 'charge' ? 0.5 : 0)
     if (armLRef.current) armLRef.current.rotation.x = (ads ? -1.3 : -0.78 - swing * 0.1) + aimPitchSin * (aiming ? 0.5 : 0.1)
     if (rifleRef.current) {
       const fps = cameraMode === 'fps'
@@ -283,7 +285,7 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
       rifleRef.current.position.x = THREE.MathUtils.damp(rifleRef.current.position.x, targetX, 14, dt)
       rifleRef.current.position.z = (fps ? 1.35 : 0.35) - recoil * 0.07
       rifleRef.current.position.y = (fps ? (ads ? 0.3 : 0.18) : 0.46) + recoil * 0.02
-      rifleRef.current.rotation.x = aimPitchSin * (fps ? 0.45 : aiming ? 0.85 : 0.35) - recoil * 0.09
+      rifleRef.current.rotation.x = aimPitchSin * (fps ? 0.45 : aiming ? 0.85 : 0.35) - recoil * 0.09 - (ultPhase === 'charge' ? 0.55 : 0)
     }
 
     // --- expose to parent / combat HUD ---------------------------------------

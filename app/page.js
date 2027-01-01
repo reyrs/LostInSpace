@@ -21,11 +21,12 @@ import Crystal from '@/components/game/Crystal'
 import EnergyCore from '@/components/game/EnergyCore'
 import Pickup from '@/components/game/Pickup'
 import Boss from '@/components/game/Boss'
+import UltimateBeam from '@/components/game/UltimateBeam'
 import { MAPS, MAP_ORDER } from '@/components/game/maps'
 import { sfx, setSfxVolume } from '@/components/game/sfx'
 import {
   Rocket, Navigation, Wind, Zap, RotateCcw, Settings, X, Volume2, Mouse,
-  Move, ArrowUp, Crosshair, Skull, Gauge, Lock,
+  Move, ArrowUp, Crosshair, Skull, Gauge, Lock, Flame,
 } from 'lucide-react'
 
 const MAX_OXYGEN = 100
@@ -80,6 +81,7 @@ export default function Page() {
   const [mouseSens, setMouseSens] = useState(0.005)
   const [quality, setQuality] = useState('auto')
   const [cameraMode, setCameraMode] = useState('tps')
+  const [ultMeter, setUltMeter] = useState(30)
   const [reduceShake, setReduceShake] = useState(false)
   const [score, setScore] = useState(0)
   const [lastScore, setLastScore] = useState(0)
@@ -98,8 +100,9 @@ export default function Page() {
   const bulletsRef = useRef(Array.from({ length: 48 }, () => ({ alive: false, life: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3() })))
   const enemyProjectilesRef = useRef(Array.from({ length: 40 }, () => ({ alive: false, life: 0, pos: new THREE.Vector3(), vel: new THREE.Vector3(), radius: 0.16, dmg: 10, grav: 0 })))
   const enemyRegistryRef = useRef({})
-  const combatRef = useRef({ ads: false, recoil: 0, shotId: 0, moving: false, sprinting: false, jetting: false, grounded: true, fuel: 1, dashCd: 0, slide: 0, landDip: 0, hitKind: null, hitAt: 0, killAt: 0 })
+  const combatRef = useRef({ ads: false, recoil: 0, shotId: 0, moving: false, sprinting: false, jetting: false, grounded: true, fuel: 1, dashCd: 0, slide: 0, landDip: 0, hitKind: null, hitAt: 0, killAt: 0, ult: { phase: 'idle', t: 0 } })
   const magRef = useRef(MAG_SIZE)
+  const ultMeterRef = useRef(30)
   const reserveRef = useRef(60)
   const reloadingRef = useRef(false)
   const reloadTimerRef = useRef(null)
@@ -154,12 +157,34 @@ export default function Page() {
       combatRef.current.ads = false
       mobileInput.current.x = 0; mobileInput.current.y = 0; mobileInput.current.jump = false; mobileInput.current.jet = false; mobileInput.current.dash = false
       sfx.jetpack(false)
+      if (combatRef.current.ult) combatRef.current.ult.phase = 'idle'
+      sfx.ultBeam(false)
     }
   }, [settingsOpen, screen])
 
   const toggleCameraMode = () => {
     setCameraMode((m) => (m === 'fps' ? 'tps' : 'fps'))
     sfx.uiClick()
+  }
+
+  const gainUlt = (amount) => {
+    const ult = combatRef.current.ult
+    if (ult && ult.phase !== 'idle') return
+    const prev = ultMeterRef.current
+    const next = Math.max(0, Math.min(100, prev + amount))
+    ultMeterRef.current = next
+    setUltMeter(next)
+    if (prev < 100 && next >= 100) sfx.ultReady()
+  }
+  const castUlt = () => {
+    const ult = combatRef.current.ult
+    if (!ult || ult.phase !== 'idle' || ultMeterRef.current < 100) return
+    ultMeterRef.current = 0
+    setUltMeter(0)
+    ult.phase = 'charge'
+    ult.t = 0
+    triggerHeldRef.current = false
+    sfx.ultCharge()
   }
 
   const startReload = () => {
@@ -182,6 +207,7 @@ export default function Page() {
     const now = performance.now()
     if (now - lastShotRef.current < FIRE_INTERVAL) return
     if (!playerRef.current?.position || reloadingRef.current) return
+    if (combatRef.current.ult?.phase && combatRef.current.ult.phase !== 'idle') return
     if (magRef.current <= 0) {
       if (now - dryClickAtRef.current > 280) { dryClickAtRef.current = now; sfx.dryFire() }
       startReload()
@@ -273,7 +299,7 @@ export default function Page() {
       if (k === 'c' || k === 'control') keys.current.dash = true
       if (k === 'r') startReload()
       if (k === 'v') toggleCameraMode()
-      if (k === 'q') cameraAngle.current += 0.08
+      if (k === 'q') castUlt()
       if (k === 'e') cameraAngle.current -= 0.08
       if (k === 'f' || k === 'enter') { triggerHeldRef.current = true; fireBullet() }
     }
@@ -353,6 +379,14 @@ export default function Page() {
     return () => clearInterval(id)
   }, [screen, settingsOpen])
 
+  // Ultimate meter also fills slowly over time
+  useEffect(() => {
+    if (screen !== 'playing' || settingsOpen) return
+    const id = setInterval(() => gainUlt(1.6), 1000)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, settingsOpen])
+
   const refillOxygen = (delta) => setOxygen((o) => Math.min(MAX_OXYGEN, o + delta * 25))
 
   const hurtPlayer = (amount = 18) => {
@@ -379,6 +413,7 @@ export default function Page() {
     const c = combatRef.current
     c.hitKind = kind
     c.hitAt = Date.now()
+    gainUlt(kind === 'headshot' ? 2.4 : kind === 'clang' ? 0.4 : 1.2)
     setBossHp(bossHpRef.current)
     if (kind === 'hit') sfx.hitmarker()
     else if (kind === 'headshot') sfx.headshot()
@@ -389,6 +424,7 @@ export default function Page() {
     const points = cfg?.score || 100
     setScore((s) => s + points)
     setLastScore(points)
+    gainUlt(points >= 400 ? 25 : 9)
     combatRef.current.killAt = Date.now()
     addBurst(pos, cfg?.color || '#ffb35c', 'explosion')
     sfx.explosion(points >= 400)
@@ -451,6 +487,8 @@ export default function Page() {
     setMagBoth(MAG_SIZE)
     setReserveBoth(60)
     setBursts([])
+    if (combatRef.current.ult) combatRef.current.ult.phase = 'idle'
+    sfx.ultBeam(false)
     bulletsRef.current.forEach((b) => { b.alive = false })
     enemyProjectilesRef.current.forEach((b) => { b.alive = false })
     spawnRef.current = MAPS[id].spawn
@@ -486,6 +524,7 @@ export default function Page() {
   const bossFrac = map.boss ? Math.max(0, bossHp / map.boss.hp) : 0
   const bossPhase = bossFrac > 0.66 ? 1 : bossFrac > 0.33 ? 2 : 3
   const dpr = quality === 'ultra' ? [1, 2] : quality === 'performance' ? [1, 1.15] : [1, 1.75]
+  const ultReady = ultMeter >= 100
   const hitVisible = hud.hitAge < 200 && hud.hitKind && hud.hitKind !== 'kill'
   const killVisible = hud.killAge < 750
   const hitColor = hud.hitKind === 'headshot' ? '#ffb35c' : hud.hitKind === 'clang' ? '#9a938a' : '#f5f1e8'
@@ -594,6 +633,7 @@ export default function Page() {
 
             <Bullets bulletsRef={bulletsRef} />
             <EnemyBullets projectilesRef={enemyProjectilesRef} playerRef={playerRef} onHitPlayer={(d) => hurtPlayer(d)} />
+            <UltimateBeam playerRef={playerRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} bulletsRef={bulletsRef} shakeRef={shakeRef} />
 
             <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} cameraMode={cameraMode} />
             <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} shakeRef={shakeRef} combatRef={combatRef} cinematic={screen !== 'playing'} reduceShake={reduceShake} mode={cameraMode} />
@@ -708,6 +748,21 @@ export default function Page() {
             </div>
           </div>
 
+          {/* Ultimate meter */}
+          {!isMobile && (
+            <div className="absolute right-3 bottom-28 pointer-events-none">
+              <div className="hud-panel bg-black/55 backdrop-blur-md border-r-2 px-3 py-2 w-44" style={{ borderColor: ultReady ? '#ff3520' : 'rgba(255,255,255,0.18)' }}>
+                <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.18em] mb-1.5">
+                  <span className={`flex items-center gap-1.5 ${ultReady ? 'text-red-300' : 'text-stone-400'}`}><Flame className="w-3.5 h-3.5" /> Ultimate</span>
+                  <span className={`tabular-nums ${ultReady ? 'text-red-300 font-bold' : 'text-stone-500'}`}>{ultReady ? 'READY · Q' : `${Math.floor(ultMeter)}%`}</span>
+                </div>
+                <div className={`h-2 bg-white/10 ${ultReady ? 'animate-pulse' : ''}`} style={{ clipPath: 'polygon(0 0,100% 0,calc(100% - 6px) 100%,0 100%)' }}>
+                  <div className="h-full transition-all duration-200" style={{ width: `${ultMeter}%`, background: ultReady ? '#ff3520' : '#c96a3a' }} />
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Score */}
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 pointer-events-none hidden sm:block">
             <div className="text-[10px] uppercase tracking-[0.25em] text-stone-500 text-center">Score</div>
@@ -722,6 +777,8 @@ export default function Page() {
               onFireHold={(held) => { triggerHeldRef.current = held; if (held) fireBullet() }}
               onAds={(ads) => { combatRef.current.ads = ads }}
               onMode={() => toggleCameraMode()}
+              onUlt={() => castUlt()}
+              ultReady={ultReady}
             />
           )}
 
@@ -886,7 +943,7 @@ function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
   return null
 }
 
-function MobileControls({ mobileInput, cameraAngle, cameraPitch, onFireHold, onAds, onMode }) {
+function MobileControls({ mobileInput, cameraAngle, cameraPitch, onFireHold, onAds, onMode, onUlt, ultReady }) {
   const stickRef = useRef(null)
   const knobRef = useRef(null)
   const activeId = useRef(null)
@@ -935,6 +992,7 @@ function MobileControls({ mobileInput, cameraAngle, cameraPitch, onFireHold, onA
         <div ref={knobRef} className="w-12 h-12 rounded-full bg-white/30 border border-white/40" />
       </div>
       <div className="absolute bottom-40 right-4 flex flex-col items-end gap-2.5">
+        <button onTouchStart={(e) => { e.preventDefault(); onUlt() }} className={`${btn} ${ultReady ? 'bg-red-500/70 border-red-300 animate-pulse' : 'opacity-60'}`}>Ult</button>
         <button onTouchStart={(e) => { e.preventDefault(); onMode(); setModeLabel((m) => (m === 'FPS' ? 'TPS' : 'FPS')) }} className={btn}>{modeLabel}</button>
         <button onTouchStart={(e) => { e.preventDefault(); const v = !adsOn; setAdsOn(v); onAds(v) }} className={`${btn} ${adsOn ? 'bg-amber-500/70 border-amber-300' : ''}`}>Aim</button>
         <button onTouchStart={(e) => { e.preventDefault(); onFireHold(true) }} onTouchEnd={() => onFireHold(false)} onTouchCancel={() => onFireHold(false)} className={`${btn} w-16 h-16 border-red-300/60 active:bg-red-500/60`}>Fire</button>

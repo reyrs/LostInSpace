@@ -19,6 +19,10 @@ oxygen, fight alien wildlife and machines, and escape — if the Overlord lets y
   tightened spread, sprint with FOV kick, combat slide, jetpack boost with fuel gauge,
   30-round pulse rifle with recoil, muzzle flash, tracers, reloads, hitmarkers
   (white / amber headshot / clang on armor), kill confirmations and score popups.
+- **Darkness Beam ultimate (`Q`)** — when the meter is full, charge a crimson orb ringed
+  by orbiting shards, then unleash a sustained beam: solid white-hot core, rotating
+  red streak layers, shard cone spraying from the muzzle, impact light wash, and a
+  flickering dashed decay. The meter fills from hits, headshots, kills and slowly over time.
 - **Four enemy variants + a three-phase boss:**
   - **Crawler** — quadruped rusher that lunges at you.
   - **Wasp** — hovering gun-drone that strafes and fires bolts.
@@ -57,6 +61,7 @@ health cases, and activate checkpoints so respawns stay close.
 | Fire (hold) | `F` / Left mouse | Fire button |
 | Aim down sights | Hold right mouse | Aim toggle |
 | Reload | `R` | Automatic on empty |
+| Ultimate (full meter) | `Q` | Ult button |
 | Camera | Drag mouse / `Q` `E` | Drag right side |
 | Settings | `Esc` | Settings button |
 

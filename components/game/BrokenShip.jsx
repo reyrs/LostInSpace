@@ -2,6 +2,7 @@
 import { useMemo } from 'react'
 import { RoundedBox } from '@react-three/drei'
 import { metalTex, scorchTex, threeTexture } from '@/lib/textures'
+import { terrainHeight, WORLD } from '@/lib/terrain'
 
 export function ShipModel({ repaired = false }) {
   const metalMap = useMemo(() => threeTexture(metalTex(21)), [])
@@ -112,7 +113,7 @@ export function ShipModel({ repaired = false }) {
 export default function BrokenShip() {
   const scorchMap = useMemo(() => threeTexture(scorchTex()), [])
   return (
-    <group position={[-3.2, 0.5, -2.8]} rotation={[0, 0.7, 0]}>
+    <group position={[WORLD.ship.x, terrainHeight(WORLD.ship.x, WORLD.ship.z), WORLD.ship.z]} rotation={[0, 0.7, 0]}>
       <mesh position={[0, 0.03, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <circleGeometry args={[3.4, 28]} />
         <meshBasicMaterial map={scorchMap || undefined} transparent opacity={0.85} depthWrite={false} />

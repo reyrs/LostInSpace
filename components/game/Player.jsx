@@ -5,6 +5,7 @@ import { RoundedBox } from '@react-three/drei'
 import * as THREE from 'three'
 import { sfx } from './sfx'
 import { metalTex, threeTexture } from '@/lib/textures'
+import { terrainHeight } from '@/lib/terrain'
 
 const GRAVITY = -24
 const JUMP_VELOCITY = 11.5
@@ -21,7 +22,7 @@ function dampAngle(cur, target, lambda, dt) {
   return cur + diff * (1 - Math.exp(-lambda * dt))
 }
 
-export default function Player({ playerRef, keys, mobileInput, platformsRef, spawnRef, cameraAngle, cameraPitch, combatRef, cameraMode = 'tps' }) {
+export default function Player({ playerRef, keys, mobileInput, platformsRef, spawnRef, cameraAngle, cameraPitch, combatRef, cameraMode = 'tps', obstaclesRef }) {
   const groupRef = useRef()
   const torsoRef = useRef()
   const headRef = useRef()
@@ -146,6 +147,14 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
     slideT.current = Math.max(0, slideT.current - dt)
     const sliding = slideT.current > 0
 
+    // --- knockback impulse from enemy hits -----------------------------------
+    if (combat.pendingKnock) {
+      velocity.current.x += combat.pendingKnock.x
+      velocity.current.z += combat.pendingKnock.z
+      if (onGround.current) velocity.current.y = Math.max(velocity.current.y, 2.2)
+      combat.pendingKnock = null
+    }
+
     // --- horizontal velocity (snappy ground, drifting air) -----------------
     const lambda = sliding ? 1.2 : onGround.current ? 11 : 2.6
     velocity.current.x = THREE.MathUtils.damp(velocity.current.x, desired.x, lambda, dt)
@@ -211,6 +220,13 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
         }
       }
     }
+    // Open-world terrain ground + gentle step-up for slopes.
+    if (velocity.current.y <= 0 && Math.abs(g.position.x) < 78 && Math.abs(g.position.z) < 78) {
+      const terrY = terrainHeight(g.position.x, g.position.z)
+      const crossing = prevY >= terrY - 0.06 && newY <= terrY + 0.01
+      const stepUp = newY < terrY && prevY >= terrY - 0.55 && prevY <= terrY + 0.3
+      if (crossing || stepUp) landedY = landedY === null ? terrY : Math.max(landedY, terrY)
+    }
     if (landedY !== null) {
       if (!wasGrounded && fallSpeed < -3.5) {
         landT.current = 1
@@ -223,6 +239,21 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
     } else {
       g.position.y = newY
     }
+
+    // Circular obstacles (ship hull, pillars) + world bound at the rim.
+    const OBS = obstaclesRef?.current || []
+    for (const o of OBS) {
+      const dx = g.position.x - o.x, dz = g.position.z - o.z
+      const rr = o.r + PLAYER_RADIUS
+      const d2 = dx * dx + dz * dz
+      if (d2 < rr * rr && d2 > 1e-6) {
+        const d = Math.sqrt(d2)
+        g.position.x = o.x + (dx / d) * rr
+        g.position.z = o.z + (dz / d) * rr
+      }
+    }
+    const rad = Math.hypot(g.position.x, g.position.z)
+    if (rad > 62) { g.position.x *= 62 / rad; g.position.z *= 62 / rad }
 
     // --- facing ---------------------------------------------------------------
     let targetFacing = facing.current
@@ -275,8 +306,33 @@ export default function Player({ playerRef, keys, mobileInput, platformsRef, spa
       torsoRef.current.position.y = 1.02 + clerk - (sliding ? 0.28 : 0) - landT.current * 0.08
     }
     if (headRef.current) headRef.current.rotation.x = ads ? -0.06 + aimPitchSin * 0.3 : 0.04
-    if (legLRef.current) legLRef.current.rotation.x = sliding ? 0.9 : swing * 0.75
-    if (legRRef.current) legRRef.current.rotation.x = sliding ? -0.25 : -swing * 0.75
+    // Pose blending: walk cycle ↔ slide ↔ air/jet pose, damped together.
+    const airPose = !onGround.current
+    const legLT = sliding ? 0.9 : airPose ? (jetting ? 0.55 : -0.35) : swing * 0.75
+    const legRT = sliding ? -0.25 : airPose ? (jetting ? 0.4 : 0.3) : -swing * 0.75
+    if (legLRef.current) legLRef.current.rotation.x = THREE.MathUtils.damp(legLRef.current.rotation.x, legLT, 14, dt)
+    if (legRRef.current) legRRef.current.rotation.x = THREE.MathUtils.damp(legRRef.current.rotation.x, legRT, 14, dt)
+    // Foot planting: sample terrain under each boot, offset hip height and
+    // pitch the boot to the slope so feet stay glued to the ground.
+    {
+      const fwdX = Math.sin(facing.current), fwdZ = Math.cos(facing.current)
+      const rgtX = fwdZ, rgtZ = -fwdX
+      const plant = (legRef, lx) => {
+        if (!legRef.current) return
+        const fx = g.position.x + rgtX * lx
+        const fz = g.position.z + rgtZ * lx
+        const dy = THREE.MathUtils.clamp(terrainHeight(fx, fz) - g.position.y, -0.3, 0.3) * (onGround.current ? 0.85 : 0.1)
+        legRef.current.position.y = 0.98 + dy
+        const boot = legRef.current.children[3]
+        if (boot) {
+          const gh = terrainHeight(fx + fwdX * 0.22, fz + fwdZ * 0.22)
+          const gb = terrainHeight(fx - fwdX * 0.22, fz - fwdZ * 0.22)
+          boot.rotation.x = -Math.atan2(gh - gb, 0.44) * 0.75
+        }
+      }
+      plant(legLRef, 0.19)
+      plant(legRRef, -0.19)
+    }
     if (armRRef.current) armRRef.current.rotation.x = (ads ? -1.42 : -1.08) + aimPitchSin * (aiming ? 0.55 : 0.12) - (ultPhase === 'charge' ? 0.5 : 0)
     if (armLRef.current) armLRef.current.rotation.x = (ads ? -1.3 : -0.78 - swing * 0.1) + aimPitchSin * (aiming ? 0.5 : 0.1)
     if (rifleRef.current) {

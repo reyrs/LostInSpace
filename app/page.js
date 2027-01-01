@@ -1,8 +1,8 @@
 'use client'
 import { Component, useEffect, useRef, useState, Suspense } from 'react'
-import { Canvas, useFrame } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Stars, Environment as SceneEnvironment, Lightformer } from '@react-three/drei'
-import { EffectComposer, Bloom, Vignette } from '@react-three/postprocessing'
+import { EffectComposer, Bloom, Vignette, DepthOfField, BrightnessContrast, HueSaturation, Sepia } from '@react-three/postprocessing'
 import * as THREE from 'three'
 import Player from '@/components/game/Player'
 import Platform from '@/components/game/Platform'
@@ -23,7 +23,7 @@ import Pickup from '@/components/game/Pickup'
 import Boss from '@/components/game/Boss'
 import UltimateBeam from '@/components/game/UltimateBeam'
 import { MAPS, MAP_ORDER } from '@/components/game/maps'
-import { sfx, setSfxVolume } from '@/components/game/sfx'
+import { sfx, setSfxVolume, setBusVolume } from '@/components/game/sfx'
 import {
   Rocket, Navigation, Wind, Zap, RotateCcw, Settings, X, Volume2, Mouse,
   Move, ArrowUp, Crosshair, Skull, Gauge, Lock, Flame,
@@ -64,8 +64,8 @@ function rosterLabel(enemies) {
 
 export default function Page() {
   const [screen, setScreen] = useState('start')
-  const [currentMapId, setCurrentMapId] = useState('crash_site')
-  const [unlocked, setUnlocked] = useState({ crash_site: true })
+  const [currentMapId, setCurrentMapId] = useState('open_world')
+  const [unlocked, setUnlocked] = useState({ open_world: true })
   const [mapState, setMapState] = useState({ collected: {}, energyFound: false, repaired: false, checkpoints: {} })
   const [oxygen, setOxygen] = useState(MAX_OXYGEN)
   const [mag, setMag] = useState(MAG_SIZE)
@@ -83,6 +83,8 @@ export default function Page() {
   const [cameraMode, setCameraMode] = useState('tps')
   const [ultMeter, setUltMeter] = useState(30)
   const [reduceShake, setReduceShake] = useState(false)
+  const [calmAudio, setCalmAudio] = useState(false)
+  const [audioBus, setAudioBus] = useState({ weapon: 0.9, world: 0.85, ui: 0.8, amb: 0.7 })
   const [score, setScore] = useState(0)
   const [lastScore, setLastScore] = useState(0)
   const [damageFlash, setDamageFlash] = useState(false)
@@ -90,6 +92,9 @@ export default function Page() {
 
   const bossHpRef = useRef(48)
   const shakeRef = useRef(0)
+  const sunLightRef = useRef(null)
+  const obstaclesRef = useRef([])
+  const lastHitSfxRef = useRef(0)
   const keys = useRef({ w: false, a: false, s: false, d: false, space: false, shift: false, dash: false })
   const playerRef = useRef(null)
   const cameraAngle = useRef(Math.PI)
@@ -112,7 +117,7 @@ export default function Page() {
   const screenRef = useRef('start')
   const bossAliveRef = useRef(false)
   const enemiesAliveRef = useRef({})
-  const currentMapRef = useRef('crash_site')
+  const currentMapRef = useRef('open_world')
   const damageTimerRef = useRef(null)
   const tmpMuzzle = useRef(new THREE.Vector3())
   const tmpAim = useRef(new THREE.Vector3())
@@ -128,7 +133,7 @@ export default function Page() {
       const s = localStorage.getItem('lis_progress')
       if (s) {
         const d = JSON.parse(s)
-        if (d.unlocked) setUnlocked({ crash_site: true, ...d.unlocked })
+        if (d.unlocked) setUnlocked({ open_world: true, ...d.unlocked })
       }
     } catch {}
   }, [])
@@ -139,6 +144,7 @@ export default function Page() {
 
   useEffect(() => {
     platformsRef.current = map.platforms
+    obstaclesRef.current = map.obstacles || []
     spawnRef.current = map.spawn
     setEnemiesAlive(Object.fromEntries(map.enemies.map((e) => [e.id, true])))
     setPickupsTaken({})
@@ -147,6 +153,23 @@ export default function Page() {
   }, [currentMapId, map])
 
   useEffect(() => { setSfxVolume(volume) }, [volume])
+
+  // Audio buses + Calm preset: loaded once, applied/persisted on change.
+  useEffect(() => {
+    try {
+      const s = localStorage.getItem('lis_audio')
+      if (s) {
+        const d = JSON.parse(s)
+        if (d.bus) setAudioBus((b) => ({ ...b, ...d.bus }))
+        if (typeof d.calm === 'boolean') setCalmAudio(d.calm)
+      }
+    } catch {}
+  }, [])
+  useEffect(() => {
+    const f = calmAudio ? { weapon: 0.55, world: 0.6, ui: 0.35, amb: 0.5 } : { weapon: 1, world: 1, ui: 1, amb: 1 }
+    for (const cat of ['weapon', 'world', 'ui', 'amb']) setBusVolume(cat, (audioBus[cat] ?? 0.8) * f[cat])
+    try { localStorage.setItem('lis_audio', JSON.stringify({ bus: audioBus, calm: calmAudio })) } catch {}
+  }, [audioBus, calmAudio])
   useEffect(() => () => { if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current) }, [])
 
   // Stop all input + jetpack when leaving gameplay / opening settings
@@ -389,7 +412,7 @@ export default function Page() {
 
   const refillOxygen = (delta) => setOxygen((o) => Math.min(MAX_OXYGEN, o + delta * 25))
 
-  const hurtPlayer = (amount = 18) => {
+  const hurtPlayer = (amount = 18, knock = null) => {
     if (!amount || amount <= 0) { shakeRef.current = Math.min(0.65, shakeRef.current + 0.45); return } // telegraph only
     setOxygen((o) => {
       const n = Math.max(0, o - amount)
@@ -397,6 +420,11 @@ export default function Page() {
       return n
     })
     shakeRef.current = Math.min(0.85, shakeRef.current + 0.25 + amount / 60)
+    if (knock && (knock.x || knock.z)) {
+      const l = Math.hypot(knock.x, knock.z) || 1
+      const p = Math.min(22, amount * 0.55)
+      combatRef.current.pendingKnock = { x: (knock.x / l) * p, z: (knock.z / l) * p }
+    }
     sfx.hurt()
     setDamageFlash(true)
     if (damageTimerRef.current) clearTimeout(damageTimerRef.current)
@@ -415,9 +443,13 @@ export default function Page() {
     c.hitAt = Date.now()
     gainUlt(kind === 'headshot' ? 2.4 : kind === 'clang' ? 0.4 : 1.2)
     setBossHp(bossHpRef.current)
-    if (kind === 'hit') sfx.hitmarker()
-    else if (kind === 'headshot') sfx.headshot()
-    else if (kind === 'clang') sfx.clang()
+    const nowS = performance.now()
+    if (nowS - lastHitSfxRef.current > (calmAudio ? 160 : 80)) {
+      lastHitSfxRef.current = nowS
+      if (kind === 'hit') sfx.hitmarker()
+      else if (kind === 'headshot') sfx.headshot()
+      else if (kind === 'clang') sfx.clang()
+    }
   }
 
   const handleEnemyDeath = (pos, cfg) => {
@@ -443,7 +475,7 @@ export default function Page() {
 
   const resetProgress = () => {
     try { localStorage.removeItem('lis_progress') } catch {}
-    setUnlocked({ crash_site: true })
+    setUnlocked({ open_world: true })
     setSettingsOpen(false)
   }
 
@@ -510,15 +542,11 @@ export default function Page() {
   const collectedCount = Object.keys(mapState.collected).length
   let objectiveDone = false
   let objectiveLabel = ''
-  if (currentMapId === 'crash_site') {
-    objectiveDone = collectedCount >= 3
-    objectiveLabel = `${collectedCount}/3 parts`
-  } else if (currentMapId === 'alien_cave') {
-    objectiveDone = mapState.energyFound
-    objectiveLabel = mapState.energyFound ? 'Core acquired' : 'Find Energy Core'
-  } else if (currentMapId === 'space_ruins') {
-    objectiveDone = collectedCount >= 3 && !bossAlive
-    objectiveLabel = `${collectedCount}/3 parts${bossAlive ? ' · Overlord alive' : ''}`
+  {
+    const partsDone = collectedCount >= 3
+    const coreDone = mapState.energyFound
+    objectiveDone = partsDone && coreDone && !bossAlive
+    objectiveLabel = `${collectedCount}/3 parts · Core ${coreDone ? 'acquired' : 'missing'}${bossAlive ? ' · Overlord alive' : ''}`
   }
 
   const bossFrac = map.boss ? Math.max(0, bossHp / map.boss.hp) : 0
@@ -544,25 +572,27 @@ export default function Page() {
           <hemisphereLight args={['#8fa3b8', '#3a2f26', 0.55]} />
           <ambientLight intensity={map.ambient} />
           <directionalLight
+            ref={sunLightRef}
             position={[18, 30, 12]}
             intensity={2.6}
             color={map.sunColor}
             castShadow
             shadow-mapSize-width={2048}
             shadow-mapSize-height={2048}
-            shadow-camera-left={-38}
-            shadow-camera-right={38}
-            shadow-camera-top={38}
-            shadow-camera-bottom={-38}
+            shadow-camera-left={-45}
+            shadow-camera-right={45}
+            shadow-camera-top={45}
+            shadow-camera-bottom={-45}
             shadow-camera-near={1}
             shadow-camera-far={95}
             shadow-bias={-0.00035}
             shadow-normalBias={0.03}
           />
           <directionalLight position={[-18, 12, -14]} intensity={0.7} color={map.rimColor} />
+          <SunRig lightRef={sunLightRef} playerRef={playerRef} />
           <Stars radius={130} depth={50} count={map.starCount} factor={4} saturation={0} fade speed={0.4} />
 
-          <SceneEnvironment resolution={256}>
+          <SceneEnvironment resolution={512}>
             <color attach="background" args={['#191c1e']} />
             <Lightformer intensity={3.2} position={[0, 5, 0]} rotation-x={Math.PI / 2} scale={[9, 9, 1]} />
             <Lightformer intensity={1.6} position={[-5, 2, -3]} rotation-y={Math.PI / 2} scale={[6, 3, 1]} color="#d8c8a8" />
@@ -600,7 +630,7 @@ export default function Page() {
                 registryRef={enemyRegistryRef}
                 platformsRef={platformsRef}
                 onHit={onEnemyHit}
-                onHurtPlayer={(d) => hurtPlayer(d)}
+                onHurtPlayer={(d, k) => hurtPlayer(d, k)}
                 onDeath={(deathPos, cfg) => { setEnemiesAlive((s) => ({ ...s, [e.id]: false })); handleEnemyDeath(deathPos, cfg) }}
               />
             ))}
@@ -616,7 +646,7 @@ export default function Page() {
                 platformsRef={platformsRef}
                 hpRef={bossHpRef}
                 onHit={onEnemyHit}
-                onHurtPlayer={(d) => hurtPlayer(d)}
+                onHurtPlayer={(d, k) => hurtPlayer(d, k)}
                 onDeath={(deathPos, cfg) => { setBossAlive(false); setBossHp(0); handleEnemyDeath(deathPos, cfg) }}
               />
             )}
@@ -632,18 +662,22 @@ export default function Page() {
             <Portal key={currentMapId} pos={map.portal.pos} active={objectiveDone} playerRef={playerRef} onEnter={enterPortal} />
 
             <Bullets bulletsRef={bulletsRef} />
-            <EnemyBullets projectilesRef={enemyProjectilesRef} playerRef={playerRef} onHitPlayer={(d) => hurtPlayer(d)} />
+            <EnemyBullets projectilesRef={enemyProjectilesRef} playerRef={playerRef} onHitPlayer={(d, k) => hurtPlayer(d, k)} />
             <UltimateBeam playerRef={playerRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} bulletsRef={bulletsRef} shakeRef={shakeRef} />
 
-            <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} cameraMode={cameraMode} />
+            <Player playerRef={playerRef} keys={keys} mobileInput={mobileInput} platformsRef={platformsRef} spawnRef={spawnRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} combatRef={combatRef} cameraMode={cameraMode} obstaclesRef={obstaclesRef} />
             <FollowCamera playerRef={playerRef} cameraAngle={cameraAngle} cameraPitch={cameraPitch} shakeRef={shakeRef} combatRef={combatRef} cinematic={screen !== 'playing'} reduceShake={reduceShake} mode={cameraMode} />
-            <CompassUpdater playerRef={playerRef} cameraAngle={cameraAngle} mapState={mapState} mapId={currentMapId} />
+            <CompassUpdater playerRef={playerRef} cameraAngle={cameraAngle} mapState={mapState} mapId={currentMapId} bossAlive={bossAlive} />
             {bursts.map((b) => (<ParticleBurst key={b.id} position={b.position} color={b.color} kind={b.kind} />))}
           </Suspense>
 
           {quality !== 'performance' && (
             <EffectComposer multisampling={quality === 'ultra' ? 4 : 2}>
+              {!isMobile && <DepthOfField focusDistance={0.02} focalRange={0.06} bokehScale={2.2} />}
               <Bloom mipmapBlur intensity={0.75} luminanceThreshold={0.72} luminanceSmoothing={0.18} />
+              <BrightnessContrast contrast={0.08} brightness={0.015} />
+              <HueSaturation saturation={0.12} />
+              <Sepia intensity={0.07} />
               <Vignette offset={0.22} darkness={0.58} />
             </EffectComposer>
           )}
@@ -805,6 +839,21 @@ export default function Page() {
                 <input type="range" min="2" max="15" step="0.5" value={mouseSens * 1000} onChange={(e) => setMouseSens(Number(e.target.value) / 1000)} className="w-full accent-amber-500" />
               </div>
               <div>
+                <div className="flex items-center gap-2 text-sm mb-2 text-stone-300"><Volume2 className="w-4 h-4" /> Audio Mix</div>
+                <button onClick={() => setCalmAudio((c) => !c)} className="w-full flex items-center justify-between px-3 py-2.5 bg-white/5 border border-white/15 text-sm mb-3">
+                  <span className="text-stone-300">Calm Audio preset</span>
+                  <span className={`w-9 h-5 relative hud-chip ${calmAudio ? 'bg-amber-500' : 'bg-white/15'}`}>
+                    <span className="absolute top-0.5 w-4 h-4 bg-stone-100 transition-all" style={{ left: calmAudio ? 18 : 2 }} />
+                  </span>
+                </button>
+                {[['weapon', 'Weapon'], ['world', 'World & Enemies'], ['ui', 'UI & Hitmarkers'], ['amb', 'Ambience & Loops']].map(([cat, label]) => (
+                  <div key={cat} className="mb-2.5">
+                    <div className="flex items-center justify-between text-xs mb-1"><span className="text-stone-400">{label}</span><span className="tabular-nums text-stone-500">{Math.round((audioBus[cat] ?? 0) * 100)}%</span></div>
+                    <input type="range" min="0" max="120" value={Math.round((audioBus[cat] ?? 0) * 100)} onChange={(e) => setAudioBus((b) => ({ ...b, [cat]: Number(e.target.value) / 100 }))} className="w-full accent-amber-500" />
+                  </div>
+                ))}
+              </div>
+              <div>
                 <div className="flex items-center gap-2 text-sm mb-2 text-stone-300"><Crosshair className="w-4 h-4" /> Camera Mode <span className="ml-auto text-xs text-stone-500">{cameraMode === 'fps' ? 'First person' : 'Third person'}</span></div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {[['tps', 'TPS · Over-shoulder'], ['fps', 'FPS · First person']].map(([v, label]) => (
@@ -842,9 +891,9 @@ export default function Page() {
             <div className="text-[11px] tracking-[0.3em] uppercase text-amber-400/90 mb-2">Sector 7G — Signal Lost</div>
             <h1 className="text-5xl sm:text-7xl font-black uppercase tracking-tight leading-[0.95] text-stone-50" style={{ textShadow: '0 4px 30px rgba(0,0,0,0.8)' }}>Lost in Space</h1>
             <p className="text-stone-300 mt-3 mb-6 max-w-xl text-sm sm:text-base" style={{ textShadow: '0 2px 12px rgba(0,0,0,0.9)' }}>
-              Crash-landed. Salvage your ship across three hostile sectors, manage oxygen, and fight crawlers, drones, spitters, brutes — and the Overlord waiting in the ruins.
+              Crash-landed in one open sector. Explore freely — salvage parts at the crash site, recover the Energy Core in the crystal cave, face the Overlord in the ruins — and escape.
             </p>
-            <div className="grid sm:grid-cols-3 gap-2.5 mb-4">
+            <div className="grid gap-2.5 mb-4 max-w-md">
               {MAP_ORDER.map((id, idx) => {
                 const m = MAPS[id]
                 const isUnlocked = !!unlocked[id]
@@ -852,7 +901,7 @@ export default function Page() {
                   <button key={id} disabled={!isUnlocked} onClick={() => isUnlocked && startGame(id)}
                     className={`text-left hud-panel border p-4 transition-all duration-150 ${isUnlocked ? 'bg-black/60 backdrop-blur-md border-white/20 hover:border-amber-500/70 hover:bg-black/75 hover:-translate-y-0.5' : 'bg-black/40 border-white/5 opacity-45 cursor-not-allowed'}`}>
                     <div className="flex items-center justify-between text-[10px] uppercase tracking-[0.2em] mb-1.5">
-                      <span className="text-stone-400">Sector {idx + 1}</span>
+                      <span className="text-stone-400">{id === 'open_world' ? 'Open World' : `Sector ${idx + 1}`}</span>
                       {!isUnlocked ? <span className="flex items-center gap-1 text-stone-500"><Lock className="w-3 h-3" /> Locked</span> : <span className="text-amber-400">Deploy</span>}
                     </div>
                     <div className="text-lg font-bold text-stone-50">{m.name}</div>
@@ -906,7 +955,26 @@ export default function Page() {
   )
 }
 
-function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
+// Key-light rig: the shadow-casting directional light follows the player so
+// the tight shadow frustum stays crisp everywhere in the open world.
+function SunRig({ lightRef, playerRef }) {
+  const { scene } = useThree()
+  useEffect(() => {
+    const l = lightRef.current
+    if (l && !l.target.parent) scene.add(l.target)
+  }, [scene, lightRef])
+  useFrame(() => {
+    const l = lightRef.current
+    const p = playerRef?.current?.position
+    if (!l || !p) return
+    l.position.set(p.x + 18, p.y + 30, p.z + 12)
+    l.target.position.set(p.x, p.y, p.z)
+    l.target.updateMatrixWorld()
+  })
+  return null
+}
+
+function CompassUpdater({ playerRef, cameraAngle, mapState, mapId, bossAlive }) {
   const tick = useRef(0)
   useFrame((_, delta) => {
     tick.current += delta
@@ -918,10 +986,12 @@ function CompassUpdater({ playerRef, cameraAngle, mapState, mapId }) {
     const targets = []
     if (m.parts) m.parts.forEach((pt) => { if (!mapState.collected[pt.id]) targets.push({ pos: pt.pos }) })
     if (m.energyCore && !mapState.energyFound) targets.push({ pos: m.energyCore.pos })
-    let objDone = false
-    if (mapId === 'crash_site' || mapId === 'space_ruins') objDone = Object.keys(mapState.collected).length >= 3
-    if (mapId === 'alien_cave') objDone = mapState.energyFound
-    if (objDone) targets.push({ pos: m.portal.pos })
+    const partsDone = Object.keys(mapState.collected).length >= 3
+    const coreDone = mapState.energyFound || !m.energyCore
+    if (partsDone && coreDone) {
+      if (m.boss && bossAlive) targets.push({ pos: m.boss.pos })
+      else targets.push({ pos: m.portal.pos })
+    }
     let nearest = null
     for (const t of targets) {
       const dx = t.pos[0] - p.x, dz = t.pos[2] - p.z

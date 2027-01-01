@@ -17,6 +17,7 @@ export default function FollowCamera({ playerRef, cameraAngle, cameraPitch, shak
   const { camera } = useThree()
   const lookTarget = useRef(new THREE.Vector3(0, 2, 0))
   const prevMode = useRef('tps')
+  const wasCinematic = useRef(true)
   const tmp = useRef(new THREE.Vector3())
   const UP = useRef(new THREE.Vector3(0, 1, 0))
 
@@ -90,15 +91,21 @@ export default function FollowCamera({ playerRef, cameraAngle, cameraPitch, shak
         )
         // Never let pitch drop the camera under the island surface.
         tmp.current.y = Math.max(tmp.current.y, p.y + 0.35)
-        const lambda = ads ? 20 : 6.5
-        const k = 1 - Math.exp(-lambda * dt)
-        cam.position.lerp(tmp.current, Math.min(1, k))
         const look = new THREE.Vector3(
           p.x + aimDir.x * (ads ? 8 : 3),
           p.y + 1.5 + aimDir.y * (ads ? 8 : 3) + recoil * 0.4 - landDip * 0.4,
           p.z + aimDir.z * (ads ? 8 : 3)
         )
-        lookTarget.current.lerp(look, Math.min(1, dt * (ads ? 24 : 12)))
+        if (wasCinematic.current) {
+          // Just left the menu orbit: snap instead of sweeping through the terrain.
+          cam.position.copy(tmp.current)
+          lookTarget.current.copy(look)
+        } else {
+          const lambda = ads ? 20 : 6.5
+          const k = 1 - Math.exp(-lambda * dt)
+          cam.position.lerp(tmp.current, Math.min(1, k))
+          lookTarget.current.lerp(look, Math.min(1, dt * (ads ? 24 : 12)))
+        }
         if (combat.sprinting && !ads) targetFov = 68
         else if (combat.jetting) targetFov = 64
         else if (ads) targetFov = 47
@@ -107,6 +114,7 @@ export default function FollowCamera({ playerRef, cameraAngle, cameraPitch, shak
     }
 
     prevMode.current = mode
+    wasCinematic.current = cinematic
     cam.lookAt(lookTarget.current)
     if (cam instanceof THREE.PerspectiveCamera) {
       const fov = THREE.MathUtils.damp(cam.fov, targetFov, 9, dt)

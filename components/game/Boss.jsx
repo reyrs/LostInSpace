@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber'
 import { RoundedBox } from '@react-three/drei'
 import * as THREE from 'three'
 import { sfx } from './sfx'
+import { terrainHeight } from '@/lib/terrain'
 
 function dampAngle(cur, target, lambda, dt) {
   let diff = target - cur
@@ -55,7 +56,7 @@ export default function Boss({
     return () => { if (registryRef?.current) delete registryRef.current.boss }
   }, [registryRef])
 
-  const fireBolt = (from, target, dmg = 12) => {
+  const fireBolt = (from, target, dmg = 12, vol = 1) => {
     const list = enemyProjectilesRef?.current
     if (!list) return
     const slot = list.find((b) => !b.alive)
@@ -65,7 +66,7 @@ export default function Boss({
     slot.pos.copy(from); slot.vel.copy(dir).multiplyScalar(19)
     slot.radius = 0.19; slot.dmg = dmg; slot.grav = 0
     cannonRecoil.current = 1
-    sfx.enemyShoot()
+    sfx.enemyShoot(vol)
   }
 
   useFrame((state, delta) => {
@@ -114,7 +115,7 @@ export default function Boss({
       moving = true
       if (dist < 2.3 && contactCd.current <= 0) {
         contactCd.current = 1.1
-        onHurtPlayer?.(30)
+        onHurtPlayer?.(30, { x: dashDir.current.x, z: dashDir.current.z })
       }
     } else if (windingDash > 0) {
       const was = dashWindup.current
@@ -143,7 +144,7 @@ export default function Boss({
         if (slamWindup.current <= 0 && was > 0) {
           slamCd.current = phase === 3 ? 1.8 : 2.6
           sfx.slam()
-          onHurtPlayer?.(dist < 4.4 ? 32 : 0)
+          onHurtPlayer?.(dist < 4.4 ? 32 : 0, { x: nX, z: nZ })
         }
       } else if (dist < 3.4 && slamCd.current <= 0 && phase >= 2) {
         slamWindup.current = 0.62
@@ -151,18 +152,13 @@ export default function Boss({
       }
       if (dist < 2.1 && contactCd.current <= 0 && slamWindup.current <= 0) {
         contactCd.current = 1
-        onHurtPlayer?.(22)
+        onHurtPlayer?.(22, { x: nX, z: nZ })
       }
     }
 
-    // Stay on solid ground (charge stops at island edges)
-    if (platformsRef?.current?.length) {
-      const canStand = (x, z) => platformsRef.current.some((pl) => {
-        const top = pl.pos[1] + pl.size[1] / 2
-        return Math.abs(top - spawn[1]) < 2.8 &&
-          Math.abs(x - pl.pos[0]) <= pl.size[0] / 2 + 0.35 &&
-          Math.abs(z - pl.pos[2]) <= pl.size[2] / 2 + 0.35
-      })
+    // Stay inside the valley rim (charge stops at the mountains).
+    {
+      const canStand = (x, z) => Math.hypot(x, z) <= 58
       if (!canStand(pos.current.x, pos.current.z)) {
         if (canStand(prevX, pos.current.z)) pos.current.x = prevX
         else if (canStand(pos.current.x, prevZ)) pos.current.z = prevZ
@@ -181,7 +177,7 @@ export default function Boss({
       if (shotCd.current <= 0 && dist < 20 && !dashing && !windingDash) {
         shotCd.current = 2.4
         cannonSide.current *= -1
-        fireBolt(cannonWorld, chestTarget)
+        fireBolt(cannonWorld, chestTarget, undefined, Math.max(0.2, 1 - dist / 26))
       }
     } else if (phase === 2) {
       if (burstLeft.current > 0) {
@@ -190,7 +186,7 @@ export default function Boss({
           burstLeft.current -= 1
           burstT.current = 0.17
           cannonSide.current *= -1
-          fireBolt(cannonWorld, chestTarget)
+          fireBolt(cannonWorld, chestTarget, undefined, Math.max(0.2, 1 - dist / 26))
         }
       } else if (shotCd.current <= 0 && dist < 21 && !dashing && !windingDash) {
         burstLeft.current = 3
@@ -202,7 +198,7 @@ export default function Boss({
       if (shotCd.current <= 0 && dist < 22 && !dashing) {
         shotCd.current = 1.7
         cannonSide.current *= -1
-        fireBolt(cannonWorld, chestTarget, 13)
+        fireBolt(cannonWorld, chestTarget, 13, Math.max(0.2, 1 - dist / 26))
         if (Math.random() > 0.45) {
           const list = enemyProjectilesRef?.current
           if (list) {
@@ -215,7 +211,7 @@ export default function Boss({
               slot.vel.set(Math.cos(a) * 9, 0.4, Math.sin(a) * 9)
               slot.radius = 0.18; slot.dmg = 11; slot.grav = 0
             }
-            sfx.enemyShoot()
+            sfx.enemyShoot(0.8)
           }
         }
       }
@@ -223,7 +219,7 @@ export default function Boss({
 
     // --- pose / animation -----------------------------------------------------
     rotY.current = dampAngle(rotY.current, Math.atan2(dx, dz), windingDash ? 3 : 6, dt)
-    pos.current.y = spawn[1] + 2.15 + Math.sin(t * 1.5) * 0.06
+    pos.current.y = THREE.MathUtils.damp(pos.current.y, terrainHeight(pos.current.x, pos.current.z) + 2.15 + Math.sin(t * 1.5) * 0.06, 6, dt)
     ref.current.position.copy(pos.current)
     ref.current.rotation.y = rotY.current
     if (hitRef.current) {

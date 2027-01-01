@@ -78,7 +78,7 @@ export function EnemyBullets({ projectilesRef, playerRef, onHitPlayer }) {
         if (dx * dx + dy * dy + dz * dz < rr * rr) {
           b.alive = false
           m.visible = false
-          if (hitCb.current) hitCb.current(b.dmg || 10)
+          if (hitCb.current) hitCb.current(b.dmg || 10, { x: b.vel.x, z: b.vel.z })
         }
       }
     }

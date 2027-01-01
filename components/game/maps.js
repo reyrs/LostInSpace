@@ -1,128 +1,86 @@
-// Map definitions. Each map is self-contained.
-// Platforms: { pos, size, color } — shared island layout, but each biome
-// has its own mineral palette, lighting, sky and enemy roster.
-// Enemy spawn y = platform top surface. Enemy types:
-//   crawler (melee rusher) · wasp (flying shooter) ·
-//   spitter (ranged artillery) · brute (armored heavy, slam)
+// Sector 7G is ONE open world: a continuous terrain valley with three
+// zones — Crash Site (south, ship + spawn), Crystal Cave (northwest),
+// Space Ruins (northeast, boss arena). All objectives live in the same
+// world: salvage 3 ship parts, recover the Energy Core from the cave,
+// kill the Overlord in the ruins, then reach the escape portal by the ship.
+// Every spawn height is sampled from the shared terrain heightfield.
 
-const basePlatforms = [
-  { pos: [0, 0, 0], size: [12, 1, 12] },
-  { pos: [16, 2, 4], size: [6, 1, 6] },
-  { pos: [-14, 4, -6], size: [5, 1, 5] },
-  { pos: [8, 6, -16], size: [5, 1, 5] },
-  { pos: [-10, 3, 14], size: [6, 1, 6] },
-  { pos: [22, 8, -8], size: [4, 1, 4] },
-  { pos: [10, 1.2, 6], size: [3.2, 1, 3.2] },
-  { pos: [13, 1.6, 0], size: [3.2, 1, 3.2] },
-  { pos: [-7, 1.5, 5], size: [3.2, 1, 3.2] },
-  { pos: [-11, 2.5, 0], size: [3.2, 1, 3.2] },
-  { pos: [4, 1.6, -7], size: [3.2, 1, 3.2] },
-  { pos: [5, 3.2, -11], size: [3.2, 1, 3.2] },
-  { pos: [7, 4.8, -14], size: [3.2, 1, 3.2] },
-  { pos: [-4, 1.8, 9], size: [3.2, 1, 3.2] },
-  { pos: [16, 4.2, -2], size: [3.2, 1, 3.2] },
-  { pos: [19, 6, -5], size: [3.2, 1, 3.2] },
-  { pos: [21, 7.4, -6.5], size: [3.2, 1, 3.2] },
-]
+import { terrainHeight, WORLD } from '@/lib/terrain'
 
-const tint = (color) => basePlatforms.map((p, i) => ({ ...p, color: i === 0 ? color.main : (i < 6 ? color.alt : color.stone) }))
+const gy = (x, z, lift = 0) => terrainHeight(x, z) + lift
 
 export const MAPS = {
-  crash_site: {
-    id: 'crash_site',
-    name: 'Crash Site',
-    objective: 'Collect 3 spaceship parts',
-    spawn: [0, 3, 4],
+  open_world: {
+    id: 'open_world',
+    name: 'Sector 7G — Open World',
+    objective: 'Salvage the ship, recover the Energy Core, kill the Overlord, escape',
+    spawn: [WORLD.spawn.x, gy(WORLD.spawn.x, WORLD.spawn.z, 2), WORLD.spawn.z],
     bgColor: '#05070c',
-    fogNear: 26,
-    fogFar: 105,
+    fogNear: 30,
+    fogFar: 130,
     ambient: 0.5,
     starCount: 3500,
     sunColor: '#f2e7d5',
     rimColor: '#7a8aa0',
     showBrokenShip: true,
-    platforms: tint({ main: '#7f7668', alt: '#6c6459', stone: '#5b554d' }),
+    platforms: [],
     parts: [
-      { id: 1, pos: [16, 3.2, 4], color: '#e8a34c', name: 'Engine Core' },
-      { id: 2, pos: [-14, 5.2, -6], color: '#5fb8ad', name: 'Navigation Crystal' },
-      { id: 3, pos: [-10, 4.2, 14], color: '#93ad6d', name: 'Oxygen Tank' },
+      { id: 1, pos: [WORLD.enginePart.x, gy(WORLD.enginePart.x, WORLD.enginePart.z, 0.9), WORLD.enginePart.z], color: '#e8a34c', name: 'Engine Core' },
+      { id: 2, pos: [WORLD.navPart.x, gy(WORLD.navPart.x, WORLD.navPart.z, 0.9), WORLD.navPart.z], color: '#5fb8ad', name: 'Navigation Crystal' },
+      { id: 3, pos: [WORLD.hyperPart.x, gy(WORLD.hyperPart.x, WORLD.hyperPart.z, 0.9), WORLD.hyperPart.z], color: '#e8c96a', name: 'Hyperdrive' },
     ],
-    enemies: [
-      { id: 'a1', type: 'crawler', pos: [-7, 2.0, 5] },
-      { id: 'a2', type: 'wasp', pos: [16, 2.5, 4] },
-    ],
-    pickups: [{ id: 'p1', pos: [10, 1.7, 6], type: 'ammo' }, { id: 'p2', pos: [13, 2.1, 0], type: 'health' }],
-    oxygenStations: [{ pos: [0, 0.6, -4] }],
-    checkpoints: [{ id: 'c1', pos: [-7, 2.5, 5] }, { id: 'c2', pos: [13, 2.6, 0] }],
-    portal: { pos: [5, 2, -4.5] },
-  },
-  alien_cave: {
-    id: 'alien_cave',
-    name: 'Alien Cave',
-    objective: 'Find the Energy Core',
-    spawn: [0, 3, 4],
-    bgColor: '#030303',
-    fogNear: 16,
-    fogFar: 74,
-    ambient: 0.5,
-    starCount: 250,
-    sunColor: '#c8b490',
-    rimColor: '#5fae9f',
-    showBrokenShip: false,
-    platforms: tint({ main: '#57514a', alt: '#47423c', stone: '#3b3733' }),
     crystals: [
-      { pos: [10, 2.2, 6], color: '#d29a52' },
-      { pos: [-7, 2.3, 5], color: '#5fae9f' },
-      { pos: [13, 2.5, 0], color: '#c2a878' },
-      { pos: [-11, 3.3, 0], color: '#5fae9f' },
-      { pos: [-4, 2.6, 9], color: '#d29a52' },
-      { pos: [4, 2.4, -7], color: '#5fae9f' },
-      { pos: [-14, 4.8, -6], color: '#c2a878' },
+      { pos: [WORLD.cave.x - 3.4, gy(WORLD.cave.x - 3.4, WORLD.cave.z - 1.8, 0.2), WORLD.cave.z - 1.8], color: '#d29a52' },
+      { pos: [WORLD.cave.x + 3.8, gy(WORLD.cave.x + 3.8, WORLD.cave.z + 2.4, 0.2), WORLD.cave.z + 2.4], color: '#5fae9f' },
+      { pos: [WORLD.cave.x + 1.2, gy(WORLD.cave.x + 1.2, WORLD.cave.z - 4.2, 0.2), WORLD.cave.z - 4.2], color: '#c2a878' },
+      { pos: [WORLD.cave.x - 1.5, gy(WORLD.cave.x - 1.5, WORLD.cave.z + 3.6, 0.2), WORLD.cave.z + 3.6], color: '#5fae9f' },
+      { pos: [18, gy(18, -10, 0.2), -10], color: '#d29a52' },
+      { pos: [-16, gy(-16, 16, 0.2), 16], color: '#c2a878' },
     ],
-    energyCore: { pos: [22, 9.8, -8], color: '#e8a34c' },
+    energyCore: { pos: [WORLD.cave.x, gy(WORLD.cave.x, WORLD.cave.z, 1.3), WORLD.cave.z], color: '#e8a34c' },
     enemies: [
-      { id: 'b1', type: 'wasp', pos: [10, 1.7, 6] },
-      { id: 'b2', type: 'crawler', pos: [-11, 3.0, 0] },
-      { id: 'b3', type: 'spitter', pos: [4, 2.1, -7] },
-      { id: 'b4', type: 'crawler', pos: [19, 6.5, -5] },
+      { id: 'c1', type: 'crawler', pos: [10, gy(10, 10), 10] },
+      { id: 'c2', type: 'crawler', pos: [-18, gy(-18, 8), 8] },
+      { id: 'c3', type: 'crawler', pos: [-20, gy(-20, -16), -16] },
+      { id: 'w1', type: 'wasp', pos: [2, gy(2, -12, 2.5), -12] },
+      { id: 'w2', type: 'wasp', pos: [20, gy(20, -14, 2.5), -14] },
+      { id: 's1', type: 'spitter', pos: [WORLD.cave.x + 3, gy(WORLD.cave.x + 3, WORLD.cave.z + 4), WORLD.cave.z + 4] },
+      { id: 's2', type: 'spitter', pos: [4, gy(4, -26), -26] },
+      { id: 'b1', type: 'brute', pos: [-14, gy(-14, -14), -14] },
     ],
-    pickups: [{ id: 'cp1', pos: [-4, 2.3, 9], type: 'ammo' }, { id: 'cp2', pos: [4, 2.1, -7], type: 'health' }, { id: 'cp3', pos: [-11, 3.0, 0], type: 'ammo' }],
-    oxygenStations: [{ pos: [0, 0.6, -4] }, { pos: [-10, 4.0, 14] }],
-    checkpoints: [{ id: 'c1', pos: [10, 2.5, 6] }, { id: 'c2', pos: [7, 6.0, -14] }],
-    portal: { pos: [5, 2, -4.5] },
-  },
-  space_ruins: {
-    id: 'space_ruins',
-    name: 'Space Ruins',
-    objective: 'Repair the spaceship and escape',
-    spawn: [0, 3, 4],
-    bgColor: '#070605',
-    fogNear: 24,
-    fogFar: 95,
-    ambient: 0.42,
-    starCount: 4200,
-    sunColor: '#ffb37a',
-    rimColor: '#8a97a8',
-    showBrokenShip: true,
-    platforms: tint({ main: '#8d7a62', alt: '#766552', stone: '#635647' }),
-    parts: [
-      { id: 1, pos: [16, 3.2, 4], color: '#d97b4f', name: 'Plasma Coil' },
-      { id: 2, pos: [-14, 5.2, -6], color: '#5fb8ad', name: 'Stabilizer' },
-      { id: 3, pos: [22, 9.2, -8], color: '#e8c96a', name: 'Hyperdrive' },
+    boss: { id: 'boss', pos: [WORLD.ruins.x, gy(WORLD.ruins.x, WORLD.ruins.z), WORLD.ruins.z], hp: 48 },
+    pickups: [
+      { id: 'p1', pos: [8, gy(8, 14, 0.4), 14], type: 'ammo' },
+      { id: 'p2', pos: [-10, gy(-10, 22, 0.4), 22], type: 'health' },
+      { id: 'p3', pos: [2, gy(2, -8, 0.4), -8], type: 'ammo' },
+      { id: 'p4', pos: [WORLD.cave.x + 2, gy(WORLD.cave.x + 2, WORLD.cave.z + 6, 0.4), WORLD.cave.z + 6], type: 'health' },
+      { id: 'p5', pos: [18, gy(18, -22, 0.4), -22], type: 'ammo' },
+      { id: 'p6', pos: [2, gy(2, -30, 0.4), -30], type: 'health' },
     ],
-    enemies: [
-      { id: 'r1', type: 'crawler', pos: [10, 1.7, 6] },
-      { id: 'r2', type: 'brute', pos: [-10, 3.5, 14] },
-      { id: 'r3', type: 'spitter', pos: [7, 5.3, -14] },
-      { id: 'r4', type: 'wasp', pos: [16, 4.7, -2] },
-      { id: 'r5', type: 'crawler', pos: [-4, 2.3, 9] },
+    oxygenStations: [
+      { pos: [4, gy(4, 20), 20] },
+      { pos: [-17, gy(-17, -13), -13] },
+      { pos: [15, gy(15, -19), -19] },
     ],
-    boss: { id: 'boss', pos: [0, 0.5, -4], hp: 48 },
-    pickups: [{ id: 'rp1', pos: [-4, 2.3, 9], type: 'ammo' }, { id: 'rp2', pos: [13, 2.1, 0], type: 'health' }, { id: 'rp3', pos: [10, 1.7, 6], type: 'ammo' }, { id: 'rp4', pos: [16, 4.7, -2], type: 'health' }],
-    oxygenStations: [{ pos: [0, 0.6, -4] }, { pos: [-10, 4.0, 14] }],
-    checkpoints: [{ id: 'c1', pos: [13, 2.6, 0] }, { id: 'c2', pos: [-7, 2.5, 5] }],
-    portal: { pos: [5, 2, -4.5] },
+    checkpoints: [
+      { id: 'c1', pos: [6, gy(6, 16), 16] },
+      { id: 'c2', pos: [0, gy(0, -2), -2] },
+      { id: 'c3', pos: [-18, gy(-18, -15), -15] },
+      { id: 'c4', pos: [16, gy(16, -20), -20] },
+    ],
+    // Escape portal right at the ship's nose (ship rotated 0.7 rad).
+    portal: { pos: [-3.7, gy(-3.7, 21, 2), 21] },
+    // Circular obstacles (player + enemy push-out): ship hull, ruin pillars/arch posts.
+    obstacles: [
+      { x: WORLD.ship.x, z: WORLD.ship.z, r: 2.7 },
+      { x: WORLD.ruins.x - 4.6, z: WORLD.ruins.z - 3.6, r: 0.85 },
+      { x: WORLD.ruins.x + 5.3, z: WORLD.ruins.z - 3.4, r: 0.85 },
+      { x: WORLD.ruins.x - 5.2, z: WORLD.ruins.z - 5, r: 0.95 },
+      { x: WORLD.ruins.x + 5.4, z: WORLD.ruins.z + 4.6, r: 0.85 },
+      { x: WORLD.ruins.x - 3.1, z: WORLD.ruins.z - 6.2, r: 0.75 },
+      { x: WORLD.ruins.x + 3.1, z: WORLD.ruins.z - 6.2, r: 0.75 },
+    ],
   },
 }
 
-export const MAP_ORDER = ['crash_site', 'alien_cave', 'space_ruins']
+export const MAP_ORDER = ['open_world']

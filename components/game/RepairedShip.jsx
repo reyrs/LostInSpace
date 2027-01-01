@@ -2,6 +2,9 @@
 import { useRef } from 'react'
 import { useFrame } from '@react-three/fiber'
 import { ShipModel } from './BrokenShip'
+import { terrainHeight, WORLD } from '@/lib/terrain'
+
+const BASE_Y = terrainHeight(WORLD.ship.x, WORLD.ship.z)
 
 export default function RepairedShip({ active }) {
   const ref = useRef()
@@ -13,7 +16,7 @@ export default function RepairedShip({ active }) {
     t.current += delta
     const rise = Math.min(1, t.current / 3)
     const eased = 1 - Math.pow(1 - rise, 3)
-    ref.current.position.y = 0.5 + eased * 7
+    ref.current.position.y = BASE_Y + eased * 7
     ref.current.rotation.x = -eased * 0.22
     const flick = 1 + Math.sin(state.clock.elapsedTime * 42) * 0.1 + Math.sin(state.clock.elapsedTime * 17) * 0.06
     if (flameOuter.current) flameOuter.current.scale.set(1, flick, 1)
@@ -21,7 +24,7 @@ export default function RepairedShip({ active }) {
   })
   if (!active) return null
   return (
-    <group ref={ref} position={[-3.2, 0.5, -2.8]} rotation={[0, 0.7, 0]}>
+    <group ref={ref} position={[WORLD.ship.x, BASE_Y, WORLD.ship.z]} rotation={[0, 0.7, 0]}>
       <ShipModel repaired />
       {/* Engine flame: solid white-hot core inside a pale blue sheath */}
       <group position={[0, 1.25, -2.55]}>

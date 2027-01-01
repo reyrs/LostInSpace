@@ -4,6 +4,7 @@ import { useFrame } from '@react-three/fiber'
 import { RoundedBox } from '@react-three/drei'
 import * as THREE from 'three'
 import { sfx } from './sfx'
+import { terrainHeight } from '@/lib/terrain'
 
 export const ENEMY_TYPES = {
   crawler: { hp: 3, speed: 3.7, range: 15, radius: 1.1, height: 1.4, headY: 0.55, bodyY: 0.72, damage: 14, score: 100, color: '#ff8a4a' },
@@ -112,7 +113,7 @@ export default function Enemy({
           fireProjectile(
             new THREE.Vector3(pos.current.x, pos.current.y - 0.25, pos.current.z),
             new THREE.Vector3(p.x, p.y + 1.1, p.z), 17, 0.16, cfg.damage, 0,
-            () => { if (dist < 15) sfx.enemyShoot() }
+            () => sfx.enemyShoot(Math.max(0.12, 1 - dist / 20))
           )
         }
       } else {
@@ -134,14 +135,14 @@ export default function Enemy({
           fireProjectile(
             new THREE.Vector3(pos.current.x, pos.current.y + 0.55, pos.current.z),
             lead, 13.5, 0.3, cfg.damage, 5.5,
-            () => { if (dist < 15) sfx.spitShoot() }
+            () => sfx.spitShoot(Math.max(0.12, 1 - dist / 20))
           )
         }
       } else {
         pos.current.x += (spawn[0] - pos.current.x) * dt * 0.6
         pos.current.z += (spawn[2] - pos.current.z) * dt * 0.6
       }
-      pos.current.y = spawn[1] + cfg.bodyY + Math.sin(t * 1.6 + spawn[0]) * 0.05
+      // y handled by terrain snap below
       if (sacRef.current) {
         const pulse = 1 + Math.sin(t * 3.1 + spawn[2]) * 0.07 + (shotCd.current < 0.4 ? 0.1 : 0)
         sacRef.current.scale.setScalar(pulse)
@@ -157,13 +158,13 @@ export default function Enemy({
       if (windupT.current > 0 && windupT.current - dt <= 0) {
         slamCd.current = 2.4
         sfx.slam()
-        if (dist < 3.8) onHurtPlayer?.(cfg.damage)
+        if (dist < 3.8) onHurtPlayer?.(cfg.damage, { x: nX, z: nZ })
       }
       const armRaise = windupT.current > 0 ? (0.62 - windupT.current) / 0.62 : 0
       const armDrop = windupT.current > 0 ? 0 : 1
       if (armLRef.current) armLRef.current.rotation.x = -2.1 * armRaise - (1 - armRaise) * 0.15 * (1 - armDrop)
       if (armRRef.current) armRRef.current.rotation.x = -2.1 * armRaise
-      pos.current.y = spawn[1] + cfg.bodyY + Math.sin(t * 1.4 + spawn[0]) * 0.04 - armRaise * 0.12
+      pos.current.y = THREE.MathUtils.damp(pos.current.y, terrainHeight(pos.current.x, pos.current.z) + cfg.bodyY - armRaise * 0.12, 8, dt)
       if (attemptSlamContact(dist, active)) { /* handled below */ }
     } else {
       // crawler
@@ -182,13 +183,13 @@ export default function Enemy({
         }
         if (dist < 1.35 && attackCd.current <= 0) {
           attackCd.current = 0.85
-          onHurtPlayer?.(cfg.damage)
+          onHurtPlayer?.(cfg.damage, { x: nX, z: nZ })
         }
       } else {
         pos.current.x += (spawn[0] + Math.sin(t * 0.4 + spawn[2]) * 1.2 - pos.current.x) * dt * 0.5
         pos.current.z += (spawn[2] + Math.cos(t * 0.4 + spawn[0]) * 1.2 - pos.current.z) * dt * 0.5
       }
-      pos.current.y = spawn[1] + cfg.bodyY + Math.abs(Math.sin(ph * 9)) * 0.07
+      // y handled by terrain snap below
       legRefs.current.forEach((leg, i) => {
         if (!leg) return
         const off = i === 0 || i === 3 ? 0 : Math.PI
@@ -199,19 +200,20 @@ export default function Enemy({
 
     function attemptSlamContact(d, act) {
       if (act && d < 1.9 && windupT.current <= 0 && slamCd.current <= 0.2) {
-        slamCd.current = 1; onHurtPlayer?.(16); return true
+        slamCd.current = 1; onHurtPlayer?.(16, { x: nX, z: nZ }); return true
       }
       return false
     }
 
-    // Ground types stay on solid islands — no hovering over the void.
-    if (type !== 'wasp' && platformsRef?.current?.length) {
-      const canStand = (x, z) => platformsRef.current.some((pl) => {
-        const top = pl.pos[1] + pl.size[1] / 2
-        return Math.abs(top - spawn[1]) < 2.8 &&
-          Math.abs(x - pl.pos[0]) <= pl.size[0] / 2 + 0.35 &&
-          Math.abs(z - pl.pos[2]) <= pl.size[2] / 2 + 0.35
-      })
+    // Open-world ground: snap crawler/spitter onto the terrain surface and
+    // keep all ground types inside the valley rim.
+    if (type !== 'wasp') {
+      if (type === 'crawler' || type === 'spitter') {
+        const bob = type === 'crawler' ? Math.abs(Math.sin(ph * 9)) * 0.07 : Math.sin(t * 1.6 + spawn[0]) * 0.05
+        const targetY = terrainHeight(pos.current.x, pos.current.z) + cfg.bodyY + bob
+        pos.current.y = THREE.MathUtils.damp(pos.current.y, targetY, 10, dt)
+      }
+      const canStand = (x, z) => Math.hypot(x, z) <= 58
       if (!canStand(pos.current.x, pos.current.z)) {
         if (canStand(prevX, pos.current.z)) pos.current.x = prevX
         else if (canStand(pos.current.x, prevZ)) pos.current.z = prevZ
@@ -225,7 +227,8 @@ export default function Enemy({
       knock.current.multiplyScalar(Math.max(0, 1 - dt * 7))
     }
 
-    pos.current.y = Math.max(pos.current.y, spawn[1] + cfg.bodyY - 0.6)
+    const floorY = type === 'wasp' ? spawn[1] + cfg.bodyY - 0.6 : terrainHeight(pos.current.x, pos.current.z) + cfg.bodyY - 0.6
+    pos.current.y = Math.max(pos.current.y, floorY)
 
     rotY.current = dampAngle(rotY.current, Math.atan2(dx, dz), 8, dt)
     ref.current.position.copy(pos.current)
@@ -269,7 +272,7 @@ export default function Enemy({
           if (kind === 'headshot') dmg *= 2
           hp.current -= dmg
           flash.current = 1
-          const kb = type === 'brute' ? 0.8 : 3.2
+          const kb = (type === 'brute' ? 1.4 : 4.6) * (kind === 'headshot' ? 1.6 : 1)
           knock.current.x += vx * kb; knock.current.z += vz * kb
           if (onHit) onHit(kind)
           if (hp.current <= 0) {
